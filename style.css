@@ -69,43 +69,48 @@
 #lc-setup-banner {
     position: fixed;
     z-index: 2147482999;
-    top: calc(112px + env(safe-area-inset-top));
-    left: 10px;
-    right: 10px;
-    max-width: 620px;
-    margin: 0 auto;
-    padding: 14px;
-    border: 1px solid rgba(154, 140, 255, 0.42);
-    border-radius: 24px;
-    background: rgba(23, 27, 42, 0.96);
-    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
+    top: calc(60px + env(safe-area-inset-top));
+    left: 74px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: max-content;
+    max-width: calc(100vw - 88px);
+    padding: 6px 6px 6px 12px;
+    border: 1px solid rgba(154, 140, 255, 0.38);
+    border-radius: 999px;
+    background: rgba(23, 27, 42, 0.94);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
     color: #f2f4ff;
     font-family: inherit;
     animation: lc-banner-in 250ms ease-out;
 }
 @keyframes lc-banner-in {
-    from { opacity: 0; transform: translateY(8px) scale(0.98); }
+    from { opacity: 0; transform: translateY(4px) scale(0.98); }
     to { opacity: 1; transform: translateY(0) scale(1); }
 }
-.lc-setup-text { display: grid; gap: 3px; margin-bottom: 12px; }
-.lc-setup-text b { font-size: 17px; }
-.lc-setup-text span { color: #a8aec4; font-size: 13px; line-height: 1.45; }
-.lc-setup-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.lc-setup-label {
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 800;
+}
+.lc-setup-btns { display: flex; gap: 5px; }
 .lc-setup-btns button {
-    min-height: 44px;
-    padding: 0 14px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 10px;
     border: 1px solid rgba(168, 174, 196, 0.28);
-    border-radius: 10px;
+    border-radius: 999px;
     background: #1f2436;
     color: #f2f4ff;
     font: inherit;
+    font-size: 13px;
     font-weight: 700;
     cursor: pointer;
     transition: transform 150ms ease-out, background-color 150ms ease-out;
 }
 .lc-setup-btns button:active:not(:disabled) { transform: scale(0.96); }
 .lc-setup-btns .lc-setup-primary {
-    flex: 1 1 180px;
     border-color: transparent;
     background: #55d6be;
     color: #0b1512;

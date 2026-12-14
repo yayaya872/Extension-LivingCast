@@ -17,7 +17,7 @@ const ctx = {
         { name: 'たくみ', mes: '隣人と少しずつ仲良くなる話', is_user: true },
         { name: 'AI', mes: '提案です', is_user: false },
     ],
-    name1: 'たくみ', name2: '動的RP', characterId: 'dynamic-rp',
+    name1: 'たくみ', name2: '動的RP', characterId: 'dynamic-rp', chatId: 'test-chat',
     symbols: { ignore: 'ignore' },
     saveChat() {}, saveSettingsDebounced() {},
 };
@@ -175,6 +175,20 @@ livingcast character end -->
     assert.equal(store.story.chapters[0].branchConditions[0].status, 'met');
     assert.equal(store.story.flags[0].value, '金曜');
     assert.equal(store.story.endings[0].status, 'locked');
+
+    // No open chat: no setup prompt and no store creation from UI checks.
+    ctx.chatId = '';
+    ctx.groupId = '';
+    ctx.characterId = null;
+    ctx.name2 = '';
+    ctx.chat = [];
+    ctx.chatMetadata = {};
+    assert.equal(lc.hasOpenChat(), false);
+    assert.equal(lc.peekStore(), null);
+    assert.equal(lc.isFreshSetupCandidate(lc.emptyStore()), false);
+    assert.equal(lc.startSetup(), false);
+    lc.renderSetupBanner();
+    assert.equal(ctx.chatMetadata.living_cast, undefined);
 
     console.log('Living Cast runtime tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

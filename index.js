@@ -25,7 +25,7 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const SETUP_PHASE_ENABLED = true; // story-outline setup phase
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
@@ -609,6 +609,26 @@ function applyThreadUpdates(store, updates) {
         }
     }
     return changed;
+}
+
+function hasOpenChat() {
+    try {
+        const ctx = SillyTavern.getContext();
+        if (!ctx || !Array.isArray(ctx.chat)) return false;
+        if (ctx.chatId !== undefined && ctx.chatId !== null && String(ctx.chatId) !== '') return true;
+        if (ctx.groupId !== undefined && ctx.groupId !== null && String(ctx.groupId) !== '') return true;
+        // Older contexts may not expose chatId; a loaded chat has messages
+        // and a selected character, while the no-chat screen has neither.
+        return ctx.chat.length > 0 && (ctx.characterId !== undefined && ctx.characterId !== null || !!ctx.name2);
+    } catch (e) { return false; }
+}
+
+function peekStore() {
+    try {
+        const ctx = SillyTavern.getContext();
+        const store = ctx?.chatMetadata?.[MODULE];
+        return store && typeof store === 'object' ? store : null;
+    } catch (e) { return null; }
 }
 
 function getStore() {
@@ -2275,7 +2295,7 @@ function storeHasStoryData(store) {
 }
 
 function isFreshSetupCandidate(store) {
-    if (!store || store.phase !== 'undecided' || storeHasStoryData(store)) return false;
+    if (!hasOpenChat() || !store || store.phase !== 'undecided' || storeHasStoryData(store)) return false;
     try {
         const { chat } = SillyTavern.getContext();
         return Array.isArray(chat) && chat.length <= 2;
@@ -2283,7 +2303,7 @@ function isFreshSetupCandidate(store) {
 }
 
 function startSetup() {
-    if (!SETUP_PHASE_ENABLED) return false;
+    if (!SETUP_PHASE_ENABLED || !hasOpenChat()) return false;
     const store = getStore();
     if (!store) return false;
     if (storeHasStoryData(store)) {
@@ -2537,7 +2557,7 @@ function renderSetupBanner() {
     }
     if (typeof document === 'undefined') return;
     const s = getSettings();
-    const store = getStore();
+    const store = hasOpenChat() ? peekStore() : null;
     let el = document.getElementById('lc-setup-banner');
     const neverCards = Array.isArray(s.setupNeverCards) ? s.setupNeverCards : [];
     const shouldAsk = !!(s.enabled && store && s.setupPromptMode !== 'never'
@@ -2562,23 +2582,23 @@ function renderSetupBanner() {
             else if (act === 'cancel') cancelSetup();
         });
     }
-    const signature = inSetup ? `setup:${setupBusy ? 'busy' : 'ready'}` : 'ask';
+    const signature = `${SillyTavern.getContext().chatId || ''}:${inSetup ? `setup:${setupBusy ? 'busy' : 'ready'}` : 'ask'}`;
     if (el.dataset.signature === signature) return;
     el.dataset.signature = signature;
     if (inSetup) {
         el.innerHTML = `
-            <div class="lc-setup-text"><b>設定フェーズ中</b><span>章立てと分岐を修正したら開始できます</span></div>
+            <span class="lc-setup-label">設定中</span>
             <div class="lc-setup-btns">
                 <button type="button" class="lc-setup-primary" data-setup-act="finish" ${setupBusy ? 'disabled' : ''}>${setupBusy ? '作成中…' : 'この設定で開始'}</button>
                 <button type="button" data-setup-act="cancel">中止</button>
             </div>`;
     } else {
         el.innerHTML = `
-            <div class="lc-setup-text"><b>設定フェーズに入りますか？</b><span>構想からキャラ・章立て・分岐・結末候補を作ります</span></div>
+            <span class="lc-setup-label">章立てを作る？</span>
             <div class="lc-setup-btns">
-                <button type="button" class="lc-setup-primary" data-setup-act="start">設定を始める</button>
-                <button type="button" data-setup-act="skip">通常開始</button>
-                <button type="button" data-setup-act="never">このカードでは聞かない</button>
+                <button type="button" class="lc-setup-primary" data-setup-act="start">設定</button>
+                <button type="button" data-setup-act="skip" aria-label="通常開始">通常</button>
+                <button type="button" data-setup-act="never" aria-label="このカードでは聞かない">×</button>
             </div>`;
     }
 }
@@ -2610,7 +2630,7 @@ function phaseLabel(phase) {
 }
 
 function statusText() {
-    const store = getStore();
+    const store = hasOpenChat() ? peekStore() : null;
     if (!store) return 'チャットが開かれていません';
     const names = characterNames(store);
     const present = presentNames(store).length;
@@ -2704,7 +2724,7 @@ function bindLauncherDrag(el) {
 
 function updateLauncher() {
     const s = getSettings();
-    const store = getStore();
+    const store = hasOpenChat() ? peekStore() : null;
     const el = document.getElementById('lc-launcher');
     if (!el) return;
     const badge = el.querySelector('.lc-launcher-badge');
@@ -3413,7 +3433,7 @@ function settingsViewHtml() {
 
 function renderApp(force = false) {
     const el = buildAppContent();
-    const store = getStore();
+    const store = hasOpenChat() ? getStore() : null;
     if (!store) {
         el.innerHTML = '<div class="lc-empty">チャットが開かれていません。</div>';
         return;
@@ -4018,7 +4038,7 @@ if (typeof module !== 'undefined' && module.exports) {
         getTokenCountSource: () => tokenCountSource,
         resetTokenCounterState: () => { tokenFailUntil = 0; tokenCountSource = 'server'; },
         getStore, getSettings, markAppliedMessages, maybeWriteScene, processNewBlocks, writeMemoriesForRange, SETUP_PHASE_ENABLED, emptyStory, sanitizeStory, currentChapter, applyStoryUpdate, storyJudgeText, parseSetupDraft,
-        buildDynamicPrompt, buildSetupPrompt, parseSetupDraft, sanitizeSetupDraft, applySetupDraft, extractSetupDraft, startSetup, skipSetup,
+        buildDynamicPrompt, buildSetupPrompt, parseSetupDraft, sanitizeSetupDraft, applySetupDraft, extractSetupDraft, startSetup, skipSetup, hasOpenChat, peekStore, isFreshSetupCandidate, renderSetupBanner,
         applyStateDelta, applyAgendaUpdate, applyThreadUpdates,
         relationshipBand, relationshipStateText, ensureCharacterShape, defaultCharacterState, inferInitialState,
         getLastInjected: () => lastInjected,
