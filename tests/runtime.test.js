@@ -23,7 +23,37 @@ const ctx = {
 };
 global.SillyTavern = { getContext: () => ctx };
 global.toastr = { success() {}, info() {}, warning() {}, error() {} };
-global.document = { getElementById: (id) => id === 'send_textarea' ? input : null };
+class FakeElement {
+    constructor() {
+        this.children = [];
+        this.dataset = {};
+        this.style = {};
+        this.classList = { toggle() {}, add() {}, remove() {} };
+        this.hidden = false;
+        this.textContent = '';
+        this.innerHTML = '';
+        this.value = '';
+        this.checked = false;
+    }
+    addEventListener() {}
+    appendChild(child) { this.children.push(child); return child; }
+    remove() {}
+    contains() { return false; }
+    querySelector() { return new FakeElement(); }
+    querySelectorAll() { return []; }
+    getBoundingClientRect() { return { left: 10, top: 54, width: 56, height: 56 }; }
+}
+const elements = new Map();
+global.document = {
+    activeElement: null,
+    body: new FakeElement(),
+    createElement: () => new FakeElement(),
+    getElementById: (id) => {
+        if (id === 'send_textarea') return input;
+        if (!elements.has(id)) elements.set(id, new FakeElement());
+        return elements.get(id);
+    },
+};
 global.fetch = async () => ({ ok: true, json: async () => ({ token_count: 100 }) });
 
 const lc = require('../index.js');

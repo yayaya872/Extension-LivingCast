@@ -25,36 +25,36 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
 function warn(...args) { console.warn(LOG_PREFIX, ...args); }
 
-const cmErrors = [];
+const lcErrors = [];
 function noteError(where, e) {
     const msg = (e && e.message) ? e.message : String(e);
-    cmErrors.push(`${where}: ${msg}`);
+    lcErrors.push(`${where}: ${msg}`);
     warn(where, e);
     reportDiag();
 }
 function reportDiag() {
-    const el = (typeof document !== 'undefined') ? document.getElementById('cm_diag') : null;
+    const el = (typeof document !== 'undefined') ? document.getElementById('lc_diag') : null;
     if (!el) return;
-    const fabEl = document.getElementById("cm-float");
-    const wand = document.getElementById('cm-wand-entry') ? 'OK' : 'NG';
+    const fabEl = document.getElementById("lc-launcher");
+    const wand = document.getElementById('lc-wand-entry') ? 'OK' : 'NG';
     let geo = '';
     try {
         if (fabEl) {
             const r = fabEl.getBoundingClientRect();
             const cs = getComputedStyle(fabEl);
-            geo = ` | floatRect=${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`
+            geo = ` | launcherRect=${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`
                 + ` disp=${cs.display} vis=${cs.visibility} pos=${cs.position}`;
         }
-        geo += ` | popup=${cmPopupOpen ? 'open' : 'closed'}`;
+        geo += ` | popup=${lcPopupOpen ? 'open' : 'closed'}`;
         geo += ` | win=${window.innerWidth}x${window.innerHeight}`;
     } catch { /* diag must never throw */ }
-    el.textContent = `diag v${VERSION}: float=${fabEl ? 'OK' : 'NG'} sheet=${cmSheetEl ? 'OK' : 'NG'} wand=${wand}`
-        + (cmErrors.length ? ` | errors: ${cmErrors.slice(-3).join(' ; ')}` : ' | errors: none')
+    el.textContent = `diag v${VERSION}: launcher=${fabEl ? 'OK' : 'NG'} app=${lcAppEl ? 'OK' : 'NG'} wand=${wand}`
+        + (lcErrors.length ? ` | errors: ${lcErrors.slice(-3).join(' ; ')}` : ' | errors: none')
         + geo;
 }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -84,7 +84,6 @@ const defaultSettings = Object.freeze({
     summarizerResponseLength: 3000,
     connectionSource: 'default', // 'default' | 'profile' | 'openai' | 'ollama'
     profileId: '',
-    consultProfileId: '', // Connection Manager profile for the consult window (enables streaming)
     openaiUrl: '',
     openaiKey: '',
     openaiModel: '',
@@ -133,14 +132,10 @@ Condense this into a shorter long-term memory. Preserve: relationship changes (f
 </memory_to_condense>
 
 Condense this world memory into a shorter long-term record. Preserve: the current state of places and situations, key past events still affecting the present, promises and agreements, and unresolved threads. Drop detail that no longer matters. Output markdown lines only.`,
-    iconLeft: null,
+    launcherLeft: null,
+    launcherTop: null,
+    iconLeft: null, // legacy launcher position from v0.1.0
     iconTop: null,
-    locIconLeft: null,
-    locIconTop: null,
-    consultBtnLeft: null,
-    consultBtnTop: null,
-    consultPanelLeft: null,
-    consultPanelTop: null,
 });
 
 function getSettings() {
@@ -195,7 +190,7 @@ function emptyStore() {
         lastWrite: null,
         locations: {},
         currentLocation: '',
-        consult: [],            // side-window conversation {role, text, ts}
+        consult: [],            // legacy data kept for migration compatibility
         pendingInstruction: '', // one-shot GM instruction for the next main generation
     };
 }
@@ -1277,7 +1272,7 @@ async function maybeWriteScene(manual = false) {
     if (!manual && !((nobodyPresent && enoughTurns) || overThreshold || turnLimitHit)) return false;
 
     isWorking = true;
-    updateFloat();
+    updateLauncher();
     try {
         const ok = await writeMemoriesForRange(start, end);
         if (ok) {
@@ -1447,7 +1442,7 @@ function applyGhostStyles() {
             const id = Number(el.getAttribute('mesid'));
             const inSetup = !!(store?.setupHiddenRange && id >= store.setupHiddenRange.start && id <= store.setupHiddenRange.end);
             const on = active && Number.isInteger(id) && (id <= store.appliedUpTo || inSetup);
-            el.classList.toggle('cm-ghost', on);
+            el.classList.toggle('lc-ghost', on);
         });
     } catch (e) { /* DOM is best-effort */ }
 }
@@ -1830,7 +1825,7 @@ globalThis.livingCastInterceptor = async function (chatArray, _contextSize, _abo
         if (type === 'quiet' || type === 'impersonate') return;
         const store = getStore();
         if (!store) return;
-        // One-shot GM instruction armed from the consult window: rides
+        // One-shot GM instruction armed by setup or another feature: rides
         // on this generation only, appended at the very end of the
         // prompt, and never becomes a chat message.
         if (store.pendingInstruction && store.phase !== 'setup') {
@@ -1934,7 +1929,6 @@ function onChatChanged() {
         lastInjected = { at: 0, text: '' };
         lastInjectedTokens = -1;
         lastRegisteredBlock = null; // ST wiped extension_prompts with the chat
-        consultDraft = null; // a draft distilled in another chat must not leak over
         clampStoreToChat();
         processNewBlocks();
         markAppliedMessages(); // ignore flags don't survive a reload — re-assert
@@ -2144,7 +2138,7 @@ Rules:
         }
         store.setupDraft = draft;
         saveStore();
-        openSheet('ops');
+        openLivingCast('setup');
         toastr.success('設定案を登録データにしました。内容を確認してください', 'Living Cast');
         return true;
     } catch (e) {
@@ -2208,8 +2202,8 @@ function applySetupDraft() {
     }
     updateUI();
     try {
-        if (cmPopupInstance && typeof cmPopupInstance.complete === 'function') cmPopupInstance.complete(1);
-        else if (cmPopupInstance && typeof cmPopupInstance.close === 'function') cmPopupInstance.close();
+        if (lcPopupInstance && typeof lcPopupInstance.complete === 'function') lcPopupInstance.complete(1);
+        else if (lcPopupInstance && typeof lcPopupInstance.close === 'function') lcPopupInstance.close();
     } catch (e) { /* user can close the sheet manually */ }
     toastr.success('設定を登録しました。送信すると開始場面が始まります', 'Living Cast');
     return true;
@@ -2219,7 +2213,7 @@ function renderSetupBanner() {
     if (typeof document === 'undefined') return;
     const s = getSettings();
     const store = getStore();
-    let el = document.getElementById('cm-setup-banner');
+    let el = document.getElementById('lc-setup-banner');
     const neverCards = Array.isArray(s.setupNeverCards) ? s.setupNeverCards : [];
     const shouldAsk = !!(s.enabled && store && s.setupPromptMode !== 'never'
         && (s.setupPromptMode === 'always' || !neverCards.includes(currentCardKey())) && isFreshSetupCandidate(store));
@@ -2230,7 +2224,7 @@ function renderSetupBanner() {
     }
     if (!el) {
         el = document.createElement('div');
-        el.id = 'cm-setup-banner';
+        el.id = 'lc-setup-banner';
         document.body.appendChild(el);
         el.addEventListener('click', async (e) => {
             const btn = e.target.closest('[data-setup-act]');
@@ -2248,765 +2242,226 @@ function renderSetupBanner() {
     el.dataset.signature = signature;
     if (inSetup) {
         el.innerHTML = `
-            <div class="cm-setup-text"><b>設定フェーズ中</b><span>提案を修正したら開始できます</span></div>
-            <div class="cm-setup-btns">
-                <button type="button" class="cm-setup-primary" data-setup-act="finish" ${setupBusy ? 'disabled' : ''}>${setupBusy ? '作成中…' : 'この設定で開始'}</button>
+            <div class="lc-setup-text"><b>設定フェーズ中</b><span>提案を修正したら開始できます</span></div>
+            <div class="lc-setup-btns">
+                <button type="button" class="lc-setup-primary" data-setup-act="finish" ${setupBusy ? 'disabled' : ''}>${setupBusy ? '作成中…' : 'この設定で開始'}</button>
                 <button type="button" data-setup-act="cancel">中止</button>
             </div>`;
     } else {
         el.innerHTML = `
-            <div class="cm-setup-text"><b>設定フェーズに入りますか？</b><span>漠然とした案からキャラ・場所・初期関係を作ります</span></div>
-            <div class="cm-setup-btns">
-                <button type="button" class="cm-setup-primary" data-setup-act="start">設定を始める</button>
+            <div class="lc-setup-text"><b>設定フェーズに入りますか？</b><span>漠然とした案からキャラ・場所・初期関係を作ります</span></div>
+            <div class="lc-setup-btns">
+                <button type="button" class="lc-setup-primary" data-setup-act="start">設定を始める</button>
                 <button type="button" data-setup-act="skip">通常開始</button>
                 <button type="button" data-setup-act="never">このカードでは聞かない</button>
             </div>`;
     }
 }
 
-// ─── UI: floating button + sheet ─────────────────────────────────────────────
+// ─── Dedicated UI ────────────────────────────────────────────────────────────
+// One launcher, one app sheet, five tabs. The memory/state/world logic above
+// is the engine; everything from here down is Living Cast's own interface.
 
+let lcAppEl = null;
+let lcPopupOpen = false;
+let lcPopupInstance = null;
+let lcTab = 'setup'; // 'setup' | 'cast' | 'memory' | 'world' | 'settings'
+let lcSelectedChar = null;
+let lcSelectedLoc = null;
+let lcMemoryFilter = 'world';
+let lcInjectionView = null;
 
-let cmSheetEl = null;
-let cmPopupOpen = false;
-let cmPopupInstance = null;
-let cmTab = 'cast';           // 'cast' | 'world' | 'ops'
-let cmSelectedChar = null;    // character name open in detail view
-let cmSelectedLoc = null;     // location name open in detail view
+const LC_TABS = [
+    ['setup', '初期設定'],
+    ['cast', 'キャラ'],
+    ['memory', '記憶'],
+    ['world', '世界'],
+    ['settings', '設定'],
+];
 
-function buildFabAndSheet() {
-    buildSheetContent();
-    buildFloatButton();
-    buildLocChip();
-    buildConsultButton();
-    buildConsultPanel();
+function phaseLabel(phase) {
+    return { undecided: '未選択', setup: '設定フェーズ', active: '本編', skipped: '通常開始' }[phase] || phase || '未選択';
 }
 
-// The button float and the location float are separate elements, each
-// with its own saved position, so they can be dragged independently.
-// Position is anchored from the top with viewport units, never
-// bottom/right: ST sets perspective/transform on <html>, making it
-// the containing block for fixed elements; on the phone layout that
-// block collapses and bottom-anchored elements render above the
-// screen. Default spots are the top-left of the chat area.
-function floatBaseStyle() {
-    return 'position:fixed;z-index:2147483000;display:block;'
-        + 'touch-action:none;user-select:none;-webkit-user-select:none;';
+function statusText() {
+    const store = getStore();
+    if (!store) return 'チャットが開かれていません';
+    const names = characterNames(store);
+    const present = presentNames(store).length;
+    const est = tokenCountSource === 'estimate' ? '（概算）' : '';
+    let tok;
+    if (lastTokenEstimate >= 0 && lastInjectedTokens >= 0) {
+        tok = `送信 ≈ ${lastTokenEstimate + lastInjectedTokens} tok${est}`;
+    } else if (lastTokenEstimate >= 0) {
+        tok = `履歴 ≈ ${lastTokenEstimate} tok${est}`;
+    } else {
+        tok = '履歴 ≈ ? tok';
+    }
+    const unwritten = lastUnwrittenEstimate >= 0 ? `未書込 ≈ ${lastUnwrittenEstimate} tok` : '';
+    const work = isWorking ? ' · 記憶を作成中…' : '';
+    const err = lastWriterError ? ` · ⚠️ ${lastWriterError}` : '';
+    const drop = lastDroppedNote ? ` · ⚠️ ${lastDroppedNote}` : '';
+    return `${tok}${unwritten ? ` ／ ${unwritten}` : ''} ／ 登場中 ${present}/${names.length} ／ 書込 ${store.writtenUpTo}・反映 ${store.appliedUpTo}${work}${err}${drop}`;
 }
 
-function buildFloatButton() {
-    if (document.getElementById('cm-float')) return;
+function buildLauncherAndApp() {
+    buildAppContent();
+    buildLauncher();
+}
+
+function buildLauncher() {
+    if (document.getElementById('lc-launcher')) return;
     const el = document.createElement('div');
-    el.id = 'cm-float';
-    el.title = 'Living Cast';
-    el.style.cssText = floatBaseStyle();
+    el.id = 'lc-launcher';
     el.innerHTML = `
-        <button class="cm-fab" type="button" title="Living Cast を開く">
-            <span class="cm-fab-face">🎭</span>
-            <span class="cm-fab-spinner" hidden></span>
-            <span class="cm-fab-badge" hidden>0</span>
+        <button class="lc-launcher-btn" type="button" title="Living Cast を開く" aria-label="Living Cast を開く">
+            <span class="lc-launcher-face">🎭</span>
+            <span class="lc-launcher-spinner" hidden></span>
+            <span class="lc-launcher-badge" hidden>0</span>
         </button>`;
     document.body.appendChild(el);
-    applyFloatPosition(el, 'iconLeft', 'iconTop', 10, 54);
-    bindFloatDrag(el, 'iconLeft', 'iconTop', () => openSheet());
+    applyLauncherPosition(el);
+    bindLauncherDrag(el);
+    updateLauncher();
 }
 
-function buildLocChip() {
-    if (document.getElementById('cm-loc-float')) return;
-    const el = document.createElement('div');
-    el.id = 'cm-loc-float';
-    el.style.cssText = floatBaseStyle();
-    el.innerHTML = `
-        <div class="cm-loc-chip" title="現在地（タップでワールドを開く）">
-            <span class="cm-pin">📍</span>
-            <span class="cm-loc-name">現在地未設定</span>
-        </div>`;
-    document.body.appendChild(el);
-    applyFloatPosition(el, 'locIconLeft', 'locIconTop', 70, 65);
-    bindFloatDrag(el, 'locIconLeft', 'locIconTop', () => {
-        const store = getStore();
-        if (store && store.currentLocation) cmSelectedLoc = store.currentLocation;
-        openSheet('world');
-    });
-}
-
-function applyFloatPosition(el, keyL, keyT, defL, defT) {
-    if (!el) return;
+function applyLauncherPosition(el) {
     const s = getSettings();
-    if (Number.isFinite(s[keyL]) && Number.isFinite(s[keyT])) {
-        const w = el.offsetWidth || 60;
-        const ok = s[keyL] > -w + 16 && s[keyL] < window.innerWidth - 16
-            && s[keyT] >= 0 && s[keyT] < window.innerHeight - 16;
-        if (ok) {
-            el.style.left = `${s[keyL]}px`;
-            el.style.top = `${s[keyT]}px`;
-            el.style.right = 'auto';
-            el.style.bottom = 'auto';
-            return;
-        }
-        delete s[keyL];
-        delete s[keyT];
-        saveSettings();
+    const left = Number.isFinite(s.launcherLeft) ? s.launcherLeft : s.iconLeft;
+    const top = Number.isFinite(s.launcherTop) ? s.launcherTop : s.iconTop;
+    if (Number.isFinite(left) && Number.isFinite(top)
+        && left > -40 && left < window.innerWidth - 16
+        && top >= 0 && top < window.innerHeight - 16) {
+        el.style.left = `${left}px`;
+        el.style.top = `${top}px`;
+        return;
     }
-    el.style.left = `${defL}px`;
-    el.style.top = `${defT}px`;
-    el.style.right = 'auto';
-    el.style.bottom = 'auto';
+    el.style.left = '10px';
+    el.style.top = '54px';
 }
 
-function bindFloatDrag(el, keyL, keyT, onTap) {
-    let startX = 0, startY = 0, origLeft = 0, origTop = 0, dragging = false, moved = false, captured = false;
+function bindLauncherDrag(el) {
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0, dragging = false, moved = false;
     el.addEventListener('pointerdown', (e) => {
         const rect = el.getBoundingClientRect();
         startX = e.clientX; startY = e.clientY;
         origLeft = rect.left; origTop = rect.top;
-        dragging = true; moved = false; captured = false;
+        dragging = true; moved = false;
+        try { el.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
     });
     el.addEventListener('pointermove', (e) => {
         if (!dragging) return;
         const dx = e.clientX - startX, dy = e.clientY - startY;
         if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
         if (!moved) return;
-        if (!captured) {
-            try { el.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
-            captured = true;
-        }
-        e.preventDefault();
-        const w = el.offsetWidth, h = el.offsetHeight;
-        const left = Math.min(Math.max(0, origLeft + dx), window.innerWidth - Math.min(w, window.innerWidth));
-        const top = Math.min(Math.max(0, origTop + dy), window.innerHeight - 30);
+        const left = Math.max(0, Math.min(window.innerWidth - 56, origLeft + dx));
+        const top = Math.max(0, Math.min(window.innerHeight - 56, origTop + dy));
         el.style.left = `${left}px`;
         el.style.top = `${top}px`;
-        el.style.right = 'auto';
-        el.style.bottom = 'auto';
     });
-    el.addEventListener('pointerup', () => {
+    const finish = () => {
         if (!dragging) return;
         dragging = false;
         if (moved) {
             const rect = el.getBoundingClientRect();
             const s = getSettings();
-            s[keyL] = Math.round(Math.min(Math.max(0, rect.left), window.innerWidth - 40));
-            s[keyT] = Math.round(Math.min(Math.max(0, rect.top), window.innerHeight - 30));
+            s.launcherLeft = Math.round(rect.left);
+            s.launcherTop = Math.round(rect.top);
             saveSettings();
-            return;
+        } else {
+            openLivingCast();
         }
-        onTap();
-    });
+    };
+    el.addEventListener('pointerup', finish);
+    el.addEventListener('pointercancel', () => { dragging = false; });
 }
 
-// ─── Consult window (OOC side chat with the main model) ─────────────────────
-// A small overlay window, separate from the story chat: the player can
-// discuss the story's direction with the main model, have it fix Cast
-// Memory data by emitting declaration blocks, and arm a reply as a
-// one-shot GM instruction for the next main generation. Nothing here
-// ever becomes a story message.
-
-const CONSULT_SYSTEM_PROMPT = `[Living Cast — consultation mode]
-You are the same model that writes the main story, now talking out of character with the player in a side window. The story itself is NOT advancing here. A snapshot of the current story state (the cast memory block and the recent messages) follows in the next system message; treat it as ground truth about the story so far.
-
-Rules:
-- Reply in Japanese, in a relaxed out-of-character tone. Be concise and concrete.
-- When the player asks for a story directive (what should happen next, how a character should act), state it as one clear, self-contained instruction that could be handed to the story as-is.
-- When the player asks you to register or fix Living Cast data (a character that was never added, a wrong current location, someone who should be on/off stage, a rename), output the declaration blocks below — exactly in these formats — in addition to a short confirmation in prose. The extension applies the blocks immediately. Never output blocks unless the player asked for a data change.
-  - Enter stage: <!-- livingcast: login NAME -->
-  - Leave stage: <!-- livingcast: logout NAME -->
-  - Character profile: <!-- livingcast character start
-    Name: NAME
-    (profile in markdown: who they are, appearance, personality, relationship to the player character)
-    livingcast character end -->
-  - Location: <!-- livingcast location start
-    Name: NAME
-    (what the place is like)
-    livingcast location end -->
-  - Set current location: <!-- livingcast: here NAME -->
-  - Rename: <!-- livingcast: rename OLD -> NEW -->
-  - Boundary: <!-- livingcast: boundary NAME | boundary text -->
-  - Milestone: <!-- livingcast: milestone NAME | milestone text -->
-  - World setting (concept / premise only, never place details): <!-- livingcast world start
-    (text)
-    livingcast world end -->
-- Write character profiles and location details from the story context provided. Use registered names exactly as they appear in the roster.
-- Do not write story prose or roleplay replies here; that belongs to the main chat.`;
-
-const CONSULT_DISTILL_PROMPT = `[Living Cast — instruction distillation]
-Read the consultation between the player and the GM below (a story-state snapshot may follow) and write ONE self-contained GM instruction for the next reply of the main story.
-
-Rules:
-- Include only what the story model needs: what should happen next, how each involved character should act and feel, facts decided during the consultation, and constraints (what must NOT happen).
-- Reflect the final consensus, including corrections made along the way. Drop options that were considered and rejected.
-- Write direct instructions to the story model, in Japanese, compactly (short paragraphs or bullets).
-- Never mention the consultation, this window, or that anything was summarized. No preamble — output only the instruction text.`;
-
-let consultBusy = false;
-let consultMinimized = false;
-let consultDraft = null;     // distilled instruction awaiting confirmation
-let draftShownText = null;   // draft text currently rendered in the editor
-
-function buildConsultButton() {
-    if (document.getElementById('cm-consult-float')) return;
-    const el = document.createElement('div');
-    el.id = 'cm-consult-float';
-    el.style.cssText = floatBaseStyle();
-    el.innerHTML = `
-        <button class="cm-fab cm-fab-sub" type="button" title="相談窓を開く">
-            <span class="cm-fab-face">💬</span>
-            <span class="cm-fab-badge cm-cb-badge" hidden>📌</span>
-        </button>`;
-    document.body.appendChild(el);
-    applyFloatPosition(el, 'consultBtnLeft', 'consultBtnTop', 10, 116);
-    bindFloatDrag(el, 'consultBtnLeft', 'consultBtnTop', () => toggleConsultPanel());
-}
-
-function buildConsultPanel() {
-    if (document.getElementById('cm-consult-panel')) return;
-    const el = document.createElement('div');
-    el.id = 'cm-consult-panel';
-    el.hidden = true;
-    el.innerHTML = `
-        <div class="cm-cp-head">
-            <span class="cm-cp-title">💬 相談</span>
-            <span class="cm-cp-btns">
-                <button type="button" data-cp="clear" title="相談履歴を消去">🗑</button>
-                <button type="button" data-cp="min" title="最小化">―</button>
-                <button type="button" data-cp="close" title="閉じる">✕</button>
-            </span>
-        </div>
-        <div class="cm-cp-body">
-            <div class="cm-cp-banner" hidden>
-                <span class="cm-cp-banner-text"></span>
-                <button type="button" data-cp="unarmed">取消</button>
-            </div>
-            <div class="cm-cp-msgs"></div>
-            <div class="cm-cp-actions" hidden>
-                <button type="button" data-cp="distill">📝 話し合いを指示にまとめて本編へ</button>
-            </div>
-            <div class="cm-cp-draft" hidden></div>
-            <div class="cm-cp-inputrow">
-                <textarea class="cm-cp-input" rows="2" placeholder="展開の相談・指示・「〇〇を追加して」など"></textarea>
-                <button type="button" class="cm-cp-send">送信</button>
-            </div>
-        </div>`;
-    document.body.appendChild(el);
-    applyConsultPanelPosition(el);
-    bindConsultPanelDrag(el);
-    el.addEventListener('click', onConsultPanelClick);
-    el.querySelector('.cm-cp-input').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            sendConsult();
-        }
-    });
-}
-
-function applyConsultPanelPosition(el) {
+function updateLauncher() {
     const s = getSettings();
-    const w = Math.min(window.innerWidth * 0.88, 360);
-    let left = Number.isFinite(s.consultPanelLeft) ? s.consultPanelLeft : Math.max(6, window.innerWidth - w - 10);
-    let top = Number.isFinite(s.consultPanelTop) ? s.consultPanelTop : 54;
-    left = Math.min(Math.max(0, left), Math.max(0, window.innerWidth - 60));
-    top = Math.min(Math.max(0, top), Math.max(0, window.innerHeight - 60));
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
-}
-
-function bindConsultPanelDrag(el) {
-    const head = el.querySelector('.cm-cp-head');
-    let startX = 0, startY = 0, origLeft = 0, origTop = 0, dragging = false, moved = false, captured = false;
-    head.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('button')) return;
-        const rect = el.getBoundingClientRect();
-        startX = e.clientX; startY = e.clientY;
-        origLeft = rect.left; origTop = rect.top;
-        dragging = true; moved = false; captured = false;
-    });
-    head.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        const dx = e.clientX - startX, dy = e.clientY - startY;
-        if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
-        if (!moved) return;
-        if (!captured) {
-            try { head.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
-            captured = true;
-        }
-        e.preventDefault();
-        const left = Math.min(Math.max(0, origLeft + dx), window.innerWidth - 60);
-        const top = Math.min(Math.max(0, origTop + dy), window.innerHeight - 40);
-        el.style.left = `${left}px`;
-        el.style.top = `${top}px`;
-    });
-    head.addEventListener('pointerup', () => {
-        if (!dragging) return;
-        dragging = false;
-        if (moved) {
-            const rect = el.getBoundingClientRect();
-            const s = getSettings();
-            s.consultPanelLeft = Math.round(rect.left);
-            s.consultPanelTop = Math.round(rect.top);
-            saveSettings();
-        }
-    });
-}
-
-function toggleConsultPanel(force) {
-    const el = document.getElementById('cm-consult-panel');
+    const store = getStore();
+    const el = document.getElementById('lc-launcher');
     if (!el) return;
-    const show = typeof force === 'boolean' ? force : el.hidden;
-    el.hidden = !show;
-    if (show) renderConsult();
-}
-
-function describeBlock(block) {
-    switch (block.kind) {
-        case 'login': return `「${block.name}」を登場させました`;
-        case 'logout': return `「${block.name}」を退場させました`;
-        case 'character': return `キャラクター「${block.name}」を登録しました`;
-        case 'location': return `場所「${block.name}」を登録しました`;
-        case 'here': return `現在地を「${block.name}」にしました`;
-        case 'rename': return `「${block.name}」を「${block.newName}」に改名しました`;
-        case 'boundary': return `「${block.name}」の境界線を記録しました`;
-        case 'milestone': return `「${block.name}」の節目を記録しました`;
-        case 'world': return 'ワールド情報を追加しました';
-        default: return 'データを更新しました';
-    }
-}
-
-function renderConsult() {
-    const panel = document.getElementById('cm-consult-panel');
-    if (!panel) return;
-    const store = getStore();
-    const msgs = panel.querySelector('.cm-cp-msgs');
-    const banner = panel.querySelector('.cm-cp-banner');
-    const s = getSettings();
-    panel.style.opacity = s.enabled ? '1' : '0.5';
-
-    if (banner && store) {
-        const armed = !!store.pendingInstruction;
-        banner.hidden = !armed;
-        if (armed) {
-            const t = banner.querySelector('.cm-cp-banner-text');
-            const preview = store.pendingInstruction.length > 60
-                ? `${store.pendingInstruction.slice(0, 60)}…`
-                : store.pendingInstruction;
-            if (t) t.textContent = `📌 次の本編に反映：${preview}`;
+    const badge = el.querySelector('.lc-launcher-badge');
+    if (badge) {
+        if (store?.phase === 'setup') {
+            badge.textContent = '!';
+            badge.hidden = false;
+        } else {
+            const present = store ? presentNames(store).length : 0;
+            badge.textContent = String(present);
+            badge.hidden = present === 0;
         }
     }
-    const badge = document.querySelector('.cm-cb-badge');
-    if (badge) badge.hidden = !(store && store.pendingInstruction);
-
-    if (!msgs) return;
-    const prevTop = msgs.scrollTop;
-    const wasAtBottom = msgs.scrollHeight - prevTop - msgs.clientHeight < 60;
-    if (!store || store.consult.length === 0) {
-        msgs.innerHTML = '<div class="cm-cp-empty">展開の相談、本編への指示、キャラクター追加漏れの修正などをここで話せます。本編の履歴には混ざりません。</div>';
-        return;
-    }
-    msgs.innerHTML = store.consult.map((m, i) => {
-        if (m.role === 'note') {
-            return `<div class="cm-cp-note">${escapeHtml(m.text)}</div>`;
-        }
-        if (m.role === 'user') {
-            return `<div class="cm-cp-msg cm-cp-user"><div class="cm-cp-bubble">${escapeHtml(m.text).replace(/\n/g, '<br>')}</div></div>`;
-        }
-        return `<div class="cm-cp-msg cm-cp-assistant"><div class="cm-cp-bubble cm-md mes_text">${renderMd(m.text, '')}</div></div>`;
-    }).join('');
-    msgs.scrollTop = wasAtBottom ? msgs.scrollHeight : prevTop;
-
-    // "Distill into an instruction" action: available once there is
-    // an actual exchange to summarize.
-    const actions = panel.querySelector('.cm-cp-actions');
-    if (actions && store) {
-        const hasExchange = store.consult.some(m => m.role === 'user')
-            && store.consult.some(m => m.role === 'assistant');
-        actions.hidden = !hasExchange || consultDraft !== null;
-    }
-    // Draft editor: rendered once per distilled text so re-renders
-    // (background updateUI) never clobber the user's edits.
-    const draftEl = panel.querySelector('.cm-cp-draft');
-    if (draftEl) {
-        if (consultDraft === null) {
-            draftEl.hidden = true;
-            draftEl.innerHTML = '';
-            draftShownText = null;
-        } else if (draftShownText !== consultDraft) {
-            draftShownText = consultDraft;
-            draftEl.hidden = false;
-            draftEl.innerHTML = `
-                <div class="cm-cp-draft-label">本編への指示（編集できます）</div>
-                <textarea class="cm-cp-draft-text" rows="5">${escapeHtml(consultDraft)}</textarea>
-                <div class="cm-cp-draft-btns">
-                    <button type="button" data-cp="draft-set">この内容でセット</button>
-                    <button type="button" data-cp="draft-cancel">やめる</button>
-                </div>`;
-        }
-    }
-}
-
-function onConsultPanelClick(e) {
-    const btn = e.target.closest('[data-cp]');
-    if (!btn) {
-        if (e.target.closest('.cm-cp-send')) {
-            if (consultBusy) {
-                if (consultAbort) consultAbort.abort();
-            } else {
-                sendConsult();
-            }
-        }
-        return;
-    }
-    const act = btn.dataset.cp;
-    if (act === 'distill') distillConsult();
-    if (act === 'draft-set') {
-        const store = getStore();
-        const ta = document.querySelector('#cm-consult-panel .cm-cp-draft-text');
-        const text = (ta?.value || '').trim();
-        if (store && text) {
-            store.pendingInstruction = text;
-            store.consult.push({ role: 'note', text: '📌 本編への指示をセットしました（次の生成にだけ付きます）', ts: Date.now() });
-            saveStore();
-            consultDraft = null;
-            renderConsult();
-            if (typeof toastr !== 'undefined') toastr.success('次の本編の生成にだけ、この指示が付きます。');
-        }
-    }
-    if (act === 'draft-cancel') {
-        consultDraft = null;
-        renderConsult();
-    }
-    if (act === 'close') toggleConsultPanel(false);
-    if (act === 'min') {
-        consultMinimized = !consultMinimized;
-        const body = document.querySelector('#cm-consult-panel .cm-cp-body');
-        if (body) body.hidden = consultMinimized;
-        btn.textContent = consultMinimized ? '＋' : '―';
-    }
-    if (act === 'unarmed') {
-        const store = getStore();
-        if (store) {
-            store.pendingInstruction = '';
-            saveStore();
-            renderConsult();
-        }
-    }
-    if (act === 'clear') {
-        const store = getStore();
-        if (store && store.consult.length && window.confirm('相談履歴を消去しますか？')) {
-            store.consult = [];
-            saveStore();
-            renderConsult();
-        }
-    }
-}
-
-async function consultContextSnapshot(store) {
-    const s = getSettings();
-    const parts = [];
-    try {
-        const block = await assembleBlock(store, s.memoryBudgetTokens + 800);
-        if (block) parts.push(`[Current Living Cast state]\n${block}`);
-    } catch (e) { /* context is best-effort */ }
-    try {
-        const { chat, name1 } = SillyTavern.getContext();
-        if (Array.isArray(chat)) {
-            const tail = chat.filter(m => m && m.mes && !m.is_system).slice(-12);
-            if (tail.length) {
-                const lines = tail.map(m => {
-                    const name = m.name || (m.is_user ? name1 : '');
-                    const text = String(m.mes).slice(0, 1000);
-                    return `${name}: ${text}`;
-                });
-                parts.push(`[Recent story messages]\n${lines.join('\n')}`);
-            }
-        }
-    } catch (e) { /* best-effort */ }
-    return parts.join('\n\n');
-}
-
-let consultAbort = null;
-
-// Generates one consult reply. When a Connection Manager profile is
-// chosen for the consult window, the reply streams into the live
-// bubble; otherwise it falls back to generateRaw on the main
-// connection (whole reply at once).
-async function consultGenerate(ctx, systemPrompt, turns, liveEl) {
-    const s = getSettings();
-    const svc = ctx.ConnectionManagerRequestService;
-    if (s.consultProfileId && svc && typeof svc.sendRequest === 'function') {
-        const messages = [{ role: 'system', content: systemPrompt }, ...turns];
-        let text = '';
-        const ac = new AbortController();
-        consultAbort = ac;
-        try {
-            const res = await svc.sendRequest(s.consultProfileId, messages, 1200, {
-                stream: true, extractData: true, includePreset: false, signal: ac.signal,
-            });
-            if (typeof res === 'function') {
-                for await (const chunk of res()) {
-                    if (chunk && typeof chunk.text === 'string') text = chunk.text;
-                    if (liveEl) {
-                        liveEl.textContent = stripBlocks(text) || '…';
-                        const msgs = liveEl.closest('.cm-cp-msgs');
-                        if (msgs) msgs.scrollTop = msgs.scrollHeight;
-                    }
-                }
-                return text;
-            }
-            return (res && typeof res.content === 'string') ? res.content : '';
-        } catch (e) {
-            if (ac.signal.aborted) return text; // stopped by the user: keep what arrived
-            warn('consult streaming failed, retrying without streaming:', e);
-            const res = await svc.sendRequest(s.consultProfileId, messages, 1200, {
-                stream: false, extractData: true, includePreset: false,
-            });
-            return (res && typeof res.content === 'string') ? res.content : '';
-        } finally {
-            consultAbort = null;
-        }
-    }
-    const raw = await ctx.generateRaw({ systemPrompt, prompt: turns, responseLength: 1200 });
-    return String(raw || '');
-}
-
-// Distills the whole consultation into a single self-contained GM
-// instruction and parks it in the draft editor for confirmation.
-async function distillConsult() {
-    if (consultBusy) return;
-    const panel = document.getElementById('cm-consult-panel');
-    const store = getStore();
-    if (!panel || !store) return;
-    const ctx = SillyTavern.getContext();
-    consultBusy = true;
-    const sendBtn = panel.querySelector('.cm-cp-send');
-    const canStop = !!getSettings().consultProfileId;
-    if (sendBtn) {
-        sendBtn.textContent = canStop ? '停止' : '…';
-        sendBtn.disabled = !canStop;
-    }
-    let liveEl = null;
-    const msgsEl = panel.querySelector('.cm-cp-msgs');
-    if (msgsEl) {
-        const wrap = document.createElement('div');
-        wrap.className = 'cm-cp-msg cm-cp-assistant';
-        wrap.innerHTML = '<div class="cm-cp-bubble cm-cp-live">…</div>';
-        msgsEl.appendChild(wrap);
-        liveEl = wrap.querySelector('.cm-cp-live');
-        msgsEl.scrollTop = msgsEl.scrollHeight;
-    }
-    try {
-        const snapshot = await consultContextSnapshot(store);
-        const systemPrompt = snapshot ? `${CONSULT_DISTILL_PROMPT}\n\n${snapshot}` : CONSULT_DISTILL_PROMPT;
-        const turns = store.consult
-            .filter(m => m.role === 'user' || m.role === 'assistant')
-            .slice(-20)
-            .map(m => ({ role: m.role, content: m.text }));
-        const raw = await consultGenerate(ctx, systemPrompt, turns, liveEl);
-        const text = stripBlocks(cleanModelText(String(raw || '')));
-        if (!text) throw new Error('empty distillation');
-        consultDraft = text;
-    } catch (e) {
-        warn('consult distillation failed:', e);
-        if (typeof toastr !== 'undefined') toastr.error('指示へのまとめに失敗しました。');
-    } finally {
-        consultBusy = false;
-        if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = '送信'; }
-        renderConsult();
-    }
-}
-
-async function sendConsult() {
-    if (consultBusy) return;
-    const panel = document.getElementById('cm-consult-panel');
-    const input = panel?.querySelector('.cm-cp-input');
-    const text = (input?.value || '').trim();
-    if (!text) return;
-    const store = getStore();
-    if (!store) return;
-    const ctx = SillyTavern.getContext();
-    if (typeof ctx.generateRaw !== 'function' && !getSettings().consultProfileId) {
-        if (typeof toastr !== 'undefined') toastr.error('このSillyTavernでは相談窓の生成APIが使えません。');
-        return;
-    }
-    if (input) input.value = '';
-    store.consult.push({ role: 'user', text, ts: Date.now() });
-    saveStore();
-    renderConsult();
-
-    consultBusy = true;
-    const sendBtn = panel.querySelector('.cm-cp-send');
-    const canStop = !!getSettings().consultProfileId;
-    if (sendBtn) {
-        sendBtn.textContent = canStop ? '停止' : '…';
-        sendBtn.disabled = !canStop;
-    }
-    // Live bubble the streamed reply flows into (removed by the
-    // renderConsult in finally).
-    let liveEl = null;
-    const msgsEl = panel.querySelector('.cm-cp-msgs');
-    if (msgsEl) {
-        const wrap = document.createElement('div');
-        wrap.className = 'cm-cp-msg cm-cp-assistant';
-        wrap.innerHTML = '<div class="cm-cp-bubble cm-cp-live">…</div>';
-        msgsEl.appendChild(wrap);
-        liveEl = wrap.querySelector('.cm-cp-live');
-        msgsEl.scrollTop = msgsEl.scrollHeight;
-    }
-    try {
-        const snapshot = await consultContextSnapshot(store);
-        const systemPrompt = snapshot ? `${CONSULT_SYSTEM_PROMPT}\n\n${snapshot}` : CONSULT_SYSTEM_PROMPT;
-        const turns = store.consult
-            .filter(m => m.role === 'user' || m.role === 'assistant')
-            .slice(-20)
-            .map(m => ({ role: m.role, content: m.text }));
-        const raw = await consultGenerate(ctx, systemPrompt, turns, liveEl);
-        const reply = cleanModelText(String(raw || ''));
-        if (!reply) throw new Error('empty reply');
-
-        // Declaration blocks in the reply are data operations: apply
-        // them to the store right away and keep them out of the prose.
-        const blocks = parseBlocks(reply);
-        const applied = [];
-        if (blocks.length) {
-            const { chat } = ctx;
-            const idx = Array.isArray(chat) ? chat.length - 1 : 0;
-            for (const b of blocks) {
-                if (applyBlock(store, b, idx)) applied.push(describeBlock(b));
-            }
-        }
-        const prose = stripBlocks(reply);
-        if (prose) store.consult.push({ role: 'assistant', text: prose, ts: Date.now() });
-        if (applied.length) {
-            store.consult.push({ role: 'note', text: `✅ ${applied.join('／')}`, ts: Date.now() });
-        }
-        if (!prose && !applied.length) {
-            store.consult.push({ role: 'note', text: '（返答が空でした）', ts: Date.now() });
-        }
-        saveStore();
-        updateUI();
-    } catch (e) {
-        warn('consult generation failed:', e);
-        store.consult.push({ role: 'note', text: '⚠️ 生成に失敗しました。接続を確認して、もう一度送ってみてください。', ts: Date.now() });
-        saveStore();
-    } finally {
-        consultBusy = false;
-        if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = '送信'; }
-        renderConsult();
-    }
+    const face = el.querySelector('.lc-launcher-face');
+    const spinner = el.querySelector('.lc-launcher-spinner');
+    if (face) face.hidden = isWorking || setupBusy;
+    if (spinner) spinner.hidden = !(isWorking || setupBusy);
+    el.style.opacity = s.enabled ? '1' : '0.45';
 }
 
 function buildWandMenuEntry() {
-    if (document.getElementById('cm-wand-entry')) return;
+    if (document.getElementById('lc-wand-entry')) return;
     const menu = document.getElementById('extensionsMenu');
     if (!menu) return;
     const entry = document.createElement('div');
-    entry.id = 'cm-wand-entry';
-    entry.className = 'list-group-item flex-container flexGap5';
-    entry.style.cursor = 'pointer';
+    entry.id = 'lc-wand-entry';
+    entry.className = 'list-group-item flex-container flexGap5 interactable';
     entry.innerHTML = '<div class="fa-solid fa-masks-theater extensionsMenuExtensionButton"></div><span>Living Cast</span>';
     entry.addEventListener('click', () => {
-        openSheet();
+        openLivingCast();
         const btn = document.getElementById('extensionsMenuButton');
         if (btn) btn.click();
     });
     menu.appendChild(entry);
 }
 
-/** Open ST's extension settings drawer at the Living Cast section. */
-function openCmSettings() {
-    try {
-        const block = document.querySelector('.cm-settings');
-        const drawer = document.getElementById('extensions-settings-button');
-        // ST binds the drawer open/close handler on the .drawer-toggle
-        // child — clicking the .drawer container itself does nothing.
-        const toggle = drawer ? drawer.querySelector('.drawer-toggle') : null;
-        if (block && toggle) {
-            const content = document.getElementById('rm_extensions_block');
-            const isOpen = content && !content.classList.contains('closedDrawer');
-            if (!isOpen) toggle.click();
-            setTimeout(() => {
-                try { block.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) { /* noop */ }
-            }, 350);
-            return;
-        }
-    } catch (e) { /* fall through to the sheet */ }
-    openSheet('ops');
-}
-
-// The sheet is plain content shown through SillyTavern's own Popup API —
-// the mobile-safe way to show overlay UI in ST (custom position:fixed
-// sheets are displaced by ST's transformed <html> containing block).
-function buildSheetContent() {
-    if (cmSheetEl) return cmSheetEl;
+function buildAppContent() {
+    if (lcAppEl) return lcAppEl;
     const el = document.createElement('div');
-    el.className = 'cm-sheet-content';
-    el.innerHTML = `
-        <div class="cm-sheet-status"></div>
-        <div class="cm-tabs">
-            <button class="cm-tab" type="button" data-act="tab" data-tab="cast">🎭 キャラクター</button>
-            <button class="cm-tab" type="button" data-act="tab" data-tab="world">🌍 ワールド</button>
-            <button class="cm-tab" type="button" data-act="tab" data-tab="ops">⚙️ 操作</button>
-        </div>
-        <div class="cm-view cm-view-cast"></div>
-        <div class="cm-view cm-view-world" hidden></div>
-        <div class="cm-view cm-view-ops" hidden>
-            <div class="cm-setup-area"></div>
-            <div class="cm-ops-btns">
-                <button class="cm-btn" type="button" data-act="scene-close">🎬 場面を締めて記憶を書く</button>
-                <button class="cm-btn" type="button" data-act="ghost-all">👻 書込済みを一括ゴースト化</button>
-                <button class="cm-btn" type="button" data-act="rewind">🔁 最後の書き込みを取り消して書き直す</button>
-                <button class="cm-btn" type="button" data-act="unapply">↩️ 反映を解除（原文を全部戻す）</button>
-                <button class="cm-btn cm-btn-danger" type="button" data-act="clear">🗑 全データを消去</button>
-            </div>
-            <div class="cm-addchar">
-                <div class="cm-addchar-title">キャラクターを手動で追加</div>
-                <input class="cm-addchar-name text_pole" type="text" placeholder="名前">
-                <button class="cm-btn" type="button" data-act="char-add">追加</button>
-            </div>
-            <div class="cm-ops-note">記憶の書き込みは「全員ログアウトした場面の終わり」か、未書込分が設定トークンを超えた時に自動でも行われます。書けていないメッセージは絶対に隠れません。</div>
-            <div class="cm-section-title">注入の確認</div>
-            <div class="cm-ops-btns">
-                <button class="cm-btn" type="button" data-act="inj-last">📤 前回生成で実際に送った注入を見る</button>
-                <button class="cm-btn" type="button" data-act="inj-preview">🔍 現在の状態で組み立てた注入を見る</button>
-            </div>
-            <div class="cm-inj-meta"></div>
-            <div class="cm-inj-view" hidden></div>
-        </div>`;
-    el.addEventListener('click', onSheetClick);
-    cmSheetEl = el;
+    el.className = 'lc-app';
+    el.addEventListener('click', onAppClick);
+    el.addEventListener('input', onAppInput);
+    el.addEventListener('change', onAppChange);
+    lcAppEl = el;
     return el;
 }
 
-function openSheet(tab) {
-    if (tab) cmTab = tab;
-    if (cmPopupOpen) { renderSheet(); return; }
-    const el = buildSheetContent();
-    updateUI();
+function openLivingCast(tab) {
+    if (tab === 'ops') tab = 'setup';
+    if (tab && LC_TABS.some(([key]) => key === tab)) lcTab = tab;
+    const el = buildAppContent();
+    renderApp(true);
+    if (lcPopupOpen) return;
     try {
         const ctx = SillyTavern.getContext();
-        cmPopupOpen = true;
+        lcPopupOpen = true;
         const popup = new ctx.Popup(el, ctx.POPUP_TYPE.TEXT, '', {
             wide: true,
             large: true,
             okButton: '閉じる',
             allowVerticalScrolling: true,
-            onClose: () => { cmPopupOpen = false; cmPopupInstance = null; },
+            onClose: () => { lcPopupOpen = false; lcPopupInstance = null; },
         });
-        cmPopupInstance = popup;
+        lcPopupInstance = popup;
         popup.show();
     } catch (e) {
-        cmPopupOpen = false;
-        noteError('openSheet/popup', e);
+        lcPopupOpen = false;
+        noteError('openLivingCast/popup', e);
         toastr.error('Living Cast: ポップアップを開けませんでした。');
     }
 }
 
+// Compatibility name used by setup extraction.
+function openSheet(tab) { openLivingCast(tab); }
+
+function encName(name) { return encodeURIComponent(name); }
+function decName(v) { try { return decodeURIComponent(v || ''); } catch (e) { return v || ''; } }
 function formatDate(ts) {
     try {
         const d = new Date(ts);
         return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     } catch (e) { return ''; }
 }
-
-/** Render stored markdown the same way ST renders message text. */
 function renderMd(text, name) {
     if (!text) return '';
     try {
@@ -3017,7 +2472,6 @@ function renderMd(text, name) {
     } catch (e) { /* fall through */ }
     return escapeHtml(text).replace(/\n/g, '<br>');
 }
-
 function originalHtml(start, end) {
     const { chat, name1, name2 } = SillyTavern.getContext();
     const parts = [];
@@ -3025,820 +2479,799 @@ function originalHtml(start, end) {
         const m = chat[i];
         if (!m || !m.mes) continue;
         const name = m.name || (m.is_user ? name1 : name2);
-        parts.push(`<div class="cm-orig-msg"><div class="cm-orig-name">${escapeHtml(name)}</div><div class="cm-orig-text">${escapeHtml(m.mes)}</div></div>`);
+        parts.push(`<div class="lc-orig-msg"><div class="lc-orig-name">${escapeHtml(name)}</div><div class="lc-orig-text">${escapeHtml(m.mes)}</div></div>`);
     }
-    return parts.join('') || '<div class="cm-empty">原文が見つかりませんでした</div>';
+    return parts.join('') || '<div class="lc-empty">原文が見つかりませんでした</div>';
 }
 
-function encName(name) { return encodeURIComponent(name); }
-function decName(v) { try { return decodeURIComponent(v || ''); } catch (e) { return v || ''; } }
-
-// ─── Sheet rendering ─────────────────────────────────────────────────────────
+function miniBar(label, value, color) {
+    const v = clampNumber(value, 0, 100, 0);
+    return `
+        <div class="lc-mini">
+            <span>${label}</span>
+            <span class="lc-mini-track"><span class="lc-mini-fill" style="width:${v}%;background:${color}"></span></span>
+            <b>${v}</b>
+        </div>`;
+}
 
 function entryHtml(entry, kind, name) {
     const live = entry.end <= (getStore()?.appliedUpTo ?? -1);
-    const badge = live
-        ? '<span class="cm-badge cm-badge-live">✅ 反映中</span>'
-        : '<span class="cm-badge cm-badge-stock">📦 記録済み</span>';
     return `
-    <div class="cm-entry" data-kind="${kind}" data-id="${entry.id}" data-name="${name ? encName(name) : ''}">
-        <div class="cm-entry-head">
-            <span class="cm-entry-meta">msg ${entry.start}–${entry.end} · ${formatDate(entry.ts)}</span>${badge}
+    <article class="lc-card lc-entry" data-kind="${kind}" data-id="${entry.id}" data-name="${name ? encName(name) : ''}">
+        <div class="lc-entry-head">
+            <span>msg ${entry.start}–${entry.end} · ${formatDate(entry.ts)}</span>
+            <span class="lc-pill ${live ? 'lc-pill-mint' : 'lc-pill-amber'}">${live ? '反映中' : '記録済み'}</span>
         </div>
-        <div class="cm-entry-text mes_text">${renderMd(entry.text, name || '')}</div>
-        <div class="cm-entry-btns">
-            <button class="cm-btn cm-btn-small" type="button" data-act="entry-orig">原文を見る</button>
-            <button class="cm-btn cm-btn-small cm-btn-danger" type="button" data-act="entry-del">この記憶を削除</button>
+        <div class="lc-entry-text mes_text">${renderMd(entry.text, name || '')}</div>
+        <div class="lc-actions">
+            <button class="lc-btn lc-btn-quiet" type="button" data-act="entry-orig">原文を見る</button>
+            <button class="lc-btn lc-btn-danger" type="button" data-act="entry-del">削除</button>
         </div>
-        <div class="cm-orig" hidden></div>
-    </div>`;
+        <div class="lc-orig" hidden></div>
+    </article>`;
 }
 
-function renderCastView() {
-    const view = cmSheetEl ? cmSheetEl.querySelector('.cm-view-cast') : null;
-    if (!view) return;
-    const store = getStore();
-    if (!store) { view.innerHTML = '<div class="cm-empty">チャットが開かれていません</div>'; return; }
-
-    if (cmSelectedChar && store.characters[cmSelectedChar]) {
-        const name = cmSelectedChar;
-        const ch = store.characters[name];
-        const memHtml = ch.memories.length
-            ? ch.memories.map(m => entryHtml(m, 'char', name)).join('')
-            : '<div class="cm-empty">このキャラクターの記憶はまだありません</div>';
-        const longTermHtml = ch.longTerm
-            ? `<div class="cm-section-title">長期記憶（統合済み）</div><div class="cm-md mes_text">${renderMd(ch.longTerm, name)}</div>`
-            : '';
-        view.innerHTML = `
-            <div class="cm-detail-head">
-                <button class="cm-btn cm-btn-small" type="button" data-act="char-back">← 一覧へ</button>
-                <span class="cm-detail-name">${escapeHtml(name)}</span>
-                <span class="cm-badge ${ch.present ? 'cm-badge-live' : 'cm-badge-stock'}">${ch.present ? '🟢 登場中' : '⚪ 退場中'}</span>
-            </div>
-            <div class="cm-detail-btns">
-                <button class="cm-btn cm-btn-small" type="button" data-act="presence-toggle" data-name="${encName(name)}">${ch.present ? 'ログアウトさせる' : 'ログインさせる'}</button>
-                <button class="cm-btn cm-btn-small" type="button" data-act="char-rename" data-name="${encName(name)}">名前を変更</button>
-                <button class="cm-btn cm-btn-small cm-btn-danger" type="button" data-act="char-del" data-name="${encName(name)}">キャラを削除</button>
-            </div>
-            <div class="cm-section-title">関係状態と自主性</div>
-            <div class="cm-md">${escapeHtml(relationshipStateText(name, ch)).replace(/\n/g, '<br>')}</div>
-            <div class="cm-state-grid">
-                ${STATE_AXES.map(axis => `
-                    <label>${STATE_LABELS[axis]}
-                        <input class="cm-state-input text_pole" type="number" min="0" max="100" step="1" data-axis="${axis}" value="${ch.state[axis]}">
-                    </label>`).join('')}
-            </div>
-            <div class="cm-state-texts">
-                <label>関係段階<input class="cm-agenda-input text_pole" type="text" data-state-text="stage" value="${escapeHtml(ch.state.stage)}"></label>
-                <label>主人公への姿勢<input class="cm-agenda-input text_pole" type="text" data-state-text="stance" value="${escapeHtml(ch.state.stance)}"></label>
-                <label>現在の境界線<input class="cm-agenda-input text_pole" type="text" data-state-text="boundary" value="${escapeHtml(ch.state.boundary)}"></label>
-                <label>今ほしいもの<input class="cm-agenda-input text_pole" type="text" data-agenda="want" value="${escapeHtml(ch.agenda.want)}"></label>
-                <label>守りたいもの<input class="cm-agenda-input text_pole" type="text" data-agenda="protect" value="${escapeHtml(ch.agenda.protect)}"></label>
-                <label>自分から進めたいこと<input class="cm-agenda-input text_pole" type="text" data-agenda="nextMove" value="${escapeHtml(ch.agenda.nextMove)}"></label>
-                <label>抱えている問題<input class="cm-agenda-input text_pole" type="text" data-agenda="problem" value="${escapeHtml(ch.agenda.problem)}"></label>
-            </div>
-            <div class="cm-entry-btns">
-                <button class="cm-btn cm-btn-small" type="button" data-act="state-save" data-name="${encName(name)}">関係状態を保存</button>
-            </div>
-            <div class="cm-section-title">プロフィール</div>
-            <div class="cm-md mes_text">${ch.profile ? renderMd(ch.profile, name) : '<span class="cm-empty">（未登録）</span>'}</div>
-            <div class="cm-editbox cm-profile-edit" hidden>
-                <textarea class="cm-edit-text text_pole" rows="8">${escapeHtml(ch.profile)}</textarea>
-                <div class="cm-entry-btns">
-                    <button class="cm-btn cm-btn-small" type="button" data-act="profile-save" data-name="${encName(name)}">保存</button>
-                    <button class="cm-btn cm-btn-small" type="button" data-act="profile-cancel">キャンセル</button>
-                </div>
-            </div>
-            <button class="cm-btn cm-btn-small" type="button" data-act="profile-edit">プロフィールを編集</button>
-            ${longTermHtml}
-            <div class="cm-section-title">記憶（${ch.memories.length}件）</div>
-            ${memHtml}`;
-        return;
-    }
-
-    const names = characterNames(store);
-    if (names.length === 0) {
-        view.innerHTML = '<div class="cm-empty">まだキャラクターが登録されていません。<br>モデルがキャラクター作成ブロックを出すか、「操作」タブから手動で追加できます。</div>';
-        return;
-    }
-    const sorted = [...names].sort((a, b) => {
-        const pa = store.characters[a].present ? 0 : 1;
-        const pb = store.characters[b].present ? 0 : 1;
-        return pa - pb || (store.characters[b].updated || 0) - (store.characters[a].updated || 0);
-    });
-    view.innerHTML = sorted.map(n => {
-        const ch = store.characters[n];
-        const one = profileOneLiner(ch.profile);
-        return `
-        <div class="cm-char-row" data-act="char-open" data-name="${encName(n)}">
-            <span class="cm-char-dot">${ch.present ? '🟢' : '⚪'}</span>
-            <span class="cm-char-main">
-                <span class="cm-char-name">${escapeHtml(n)}</span>
-                <span class="cm-char-sub">${escapeHtml(ch.state?.stage || one || 'プロフィール未登録')} · 記憶 ${ch.memories.length}件${ch.longTerm ? '＋長期' : ''}</span>
-            </span>
-            <span class="cm-char-arrow">›</span>
-        </div>`;
+function setupDraftHtml(store) {
+    const d = store.setupDraft;
+    if (!d) return '';
+    const chars = d.characters.map((c) => {
+        const st = c.state || {};
+        return `<div class="lc-draft-row"><b>${escapeHtml(c.name)}</b><span>${escapeHtml(st.stage || '初対面')}</span><small>親${st.familiarity ?? 0} 信${st.trust ?? 0} 好${st.affection ?? 0} 欲${st.desire ?? 0} 警${st.wariness ?? 0} 距${st.intimacy ?? 0}</small></div>`;
     }).join('');
-}
-
-function renderWorldView() {
-    const view = cmSheetEl ? cmSheetEl.querySelector('.cm-view-world') : null;
-    if (!view) return;
-    const store = getStore();
-    if (!store) { view.innerHTML = '<div class="cm-empty">チャットが開かれていません</div>'; return; }
-
-    // Location detail view (selected from the list below).
-    if (cmSelectedLoc && store.locations[cmSelectedLoc]) {
-        const name = cmSelectedLoc;
-        const loc = store.locations[name];
-        const isCur = store.currentLocation === name;
-        view.innerHTML = `
-            <div class="cm-detail-head">
-                <button class="cm-btn cm-btn-small" type="button" data-act="loc-back">← ワールドへ</button>
-                <span class="cm-detail-name">📍 ${escapeHtml(name)}</span>
-                ${isCur ? '<span class="cm-badge cm-badge-live">現在地</span>' : ''}
-            </div>
-            <div class="cm-detail-btns">
-                <button class="cm-btn cm-btn-small" type="button" data-act="loc-here" data-name="${encName(name)}">${isCur ? '現在地を解除' : '現在地に設定'}</button>
-                <button class="cm-btn cm-btn-small cm-btn-danger" type="button" data-act="loc-del" data-name="${encName(name)}">場所を削除</button>
-            </div>
-            <div class="cm-section-title">場所の詳細</div>
-            <div class="cm-md mes_text">${loc.detail ? renderMd(loc.detail, '') : '<span class="cm-empty">（未登録）</span>'}</div>
-            <div class="cm-editbox cm-loc-edit" hidden>
-                <textarea class="cm-edit-text text_pole" rows="8">${escapeHtml(loc.detail)}</textarea>
-                <div class="cm-entry-btns">
-                    <button class="cm-btn cm-btn-small" type="button" data-act="loc-save" data-name="${encName(name)}">保存</button>
-                    <button class="cm-btn cm-btn-small" type="button" data-act="loc-cancel">キャンセル</button>
-                </div>
-            </div>
-            <button class="cm-btn cm-btn-small" type="button" data-act="loc-edit">詳細を編集</button>`;
-        return;
-    }
-
-    const locNames = locationNames(store);
-    const locHtml = locNames.length
-        ? locNames.map(n => {
-            const loc = store.locations[n];
-            const one = profileOneLiner(loc.detail);
-            const cur = store.currentLocation === n;
-            return `<div class="cm-char-row" data-act="loc-open" data-name="${encName(n)}">
-                <span class="cm-char-name">${cur ? '📍 ' : ''}${escapeHtml(n)}</span>
-                ${cur ? '<span class="cm-badge cm-badge-live">現在地</span>' : ''}
-                <span class="cm-char-one">${escapeHtml(one)}</span>
-            </div>`;
-        }).join('')
-        : '<div class="cm-empty">場所はまだ登録されていません</div>';
-
-    const entries = store.worldEntries.length
-        ? store.worldEntries.map(e => entryHtml(e, 'world', '')).join('')
-        : '<div class="cm-empty">ワールド記憶はまだありません</div>';
-    const threadHtml = (store.threads || []).length
-        ? store.threads.map(th => `
-            <div class="cm-entry">
-                <div class="cm-entry-head"><b>${escapeHtml(th.title)}</b><span class="cm-badge ${th.status === 'active' ? 'cm-badge-live' : 'cm-badge-stock'}">${th.status === 'active' ? `進行中・熱量${th.heat}` : '解決済み'}</span></div>
-                <div class="cm-entry-text">${escapeHtml(th.detail || '')}</div>
-                ${th.owner ? `<div class="cm-entry-text">関係者: ${escapeHtml(th.owner)}</div>` : ''}
-                ${th.nextTrigger ? `<div class="cm-entry-text">表へ出る条件: ${escapeHtml(th.nextTrigger)}</div>` : ''}
-                <div class="cm-entry-btns">
-                    ${th.status === 'active' ? `<button class="cm-btn cm-btn-small" type="button" data-act="thread-resolve" data-id="${escapeHtml(th.id)}">解決済みにする</button>` : ''}
-                    <button class="cm-btn cm-btn-small cm-btn-danger" type="button" data-act="thread-del" data-id="${escapeHtml(th.id)}">削除</button>
-                </div>
-            </div>`).join('')
-        : '<div class="cm-empty">進行中の糸はまだありません</div>';
-    view.innerHTML = `
-        <div class="cm-section-title">進行中の糸（${(store.threads || []).length}件）</div>
-        ${threadHtml}
-        <div class="cm-section-title">場所（${locNames.length}件）</div>
-        ${locHtml}
-        <div class="cm-addchar">
-            <input class="cm-addloc-name text_pole" type="text" placeholder="場所名を入力して手動追加" />
-            <button class="cm-btn cm-btn-small" type="button" data-act="loc-add">追加</button>
-        </div>
-        <div class="cm-section-title">ワールド情報（設定）</div>
-        <div class="cm-md mes_text">${store.worldSetting ? renderMd(store.worldSetting, '') : '<span class="cm-empty">（未登録）</span>'}</div>
-        <div class="cm-editbox cm-world-edit" hidden>
-            <textarea class="cm-edit-text text_pole" rows="8">${escapeHtml(store.worldSetting)}</textarea>
-            <div class="cm-entry-btns">
-                <button class="cm-btn cm-btn-small" type="button" data-act="world-save">保存</button>
-                <button class="cm-btn cm-btn-small" type="button" data-act="world-cancel">キャンセル</button>
-            </div>
-        </div>
-        <button class="cm-btn cm-btn-small" type="button" data-act="world-edit">ワールド情報を編集</button>
-        ${store.worldLongTerm ? `<div class="cm-section-title">ワールド長期記憶（統合済み）</div><div class="cm-md mes_text">${renderMd(store.worldLongTerm, '')}</div>` : ''}
-        <div class="cm-section-title">ワールド記憶（${store.worldEntries.length}件）</div>
-        ${entries}`;
-}
-
-function setupDraftHtml(draft) {
-    if (!draft) return '';
-    const chars = (draft.characters || []).map(ch => `
-        <div class="cm-entry">
-            <div class="cm-entry-head"><b>${escapeHtml(ch.name)}</b><span class="cm-badge ${ch.present ? 'cm-badge-live' : 'cm-badge-stock'}">${ch.present ? '開始場面に登場' : '退場中'}</span></div>
-            <div class="cm-entry-text">${escapeHtml(ch.state?.stage || '')}／親しさ${ch.state?.familiarity ?? '-'}・信頼${ch.state?.trust ?? '-'}・好意${ch.state?.affection ?? '-'}・欲求${ch.state?.desire ?? '-'}・警戒${ch.state?.wariness ?? '-'}・身体的距離${ch.state?.intimacy ?? '-'}</div>
-            <div class="cm-entry-text">${escapeHtml(profileOneLiner(ch.profile || ''))}</div>
-            ${ch.agenda?.nextMove ? `<div class="cm-entry-text">次の一手: ${escapeHtml(ch.agenda.nextMove)}</div>` : ''}
-        </div>`).join('');
-    const locs = (draft.locations || []).map(x => `<span class="cm-badge cm-badge-stock">${escapeHtml(x.name)}</span>`).join(' ');
-    const threads = (draft.threads || []).map(x => `<div class="cm-entry-text">・${escapeHtml(x.title)}（熱量${x.heat}） ${escapeHtml(x.detail || '')}</div>`).join('');
+    const locs = d.locations.map((l) => `<span class="lc-chip">${escapeHtml(l.name)}</span>`).join('');
+    const threads = d.threads.map((t) => `<div class="lc-draft-row"><b>${escapeHtml(t.title)}</b><span>熱量 ${t.heat}</span></div>`).join('');
     return `
-        <div class="cm-section-title">設定の確認</div>
-        <div class="cm-md">${escapeHtml(profileOneLiner(draft.worldSetting || ''))}</div>
-        <div class="cm-section-title">キャラクター（${(draft.characters || []).length}人）</div>
-        ${chars || '<div class="cm-empty">キャラなし</div>'}
-        <div class="cm-section-title">場所</div>
-        <div>${locs || '<span class="cm-empty">場所なし</span>'}</div>
-        <div class="cm-section-title">進行中の糸</div>
-        ${threads || '<div class="cm-empty">なし</div>'}
-        <div class="cm-section-title">開始場面</div>
-        <div class="cm-md">${escapeHtml(draft.openingScene || '（未設定）')}</div>
-        <div class="cm-entry-btns">
-            <button class="cm-btn" type="button" data-act="setup-approve">この内容で登録して開始</button>
-            <button class="cm-btn" type="button" data-act="setup-discard">修正に戻る</button>
-        </div>`;
+    <section class="lc-card lc-card-accent">
+        <div class="lc-section-head"><h3>登録内容の確認</h3><span class="lc-pill lc-pill-mint">未登録</span></div>
+        <p class="lc-copy">${escapeHtml(d.worldSetting || '世界設定なし')}</p>
+        <h4>キャラクター</h4>${chars || '<p class="lc-empty">なし</p>'}
+        <h4>場所</h4><div class="lc-chips">${locs || '<span class="lc-empty">なし</span>'}</div>
+        <h4>進行中の糸</h4>${threads || '<p class="lc-empty">なし</p>'}
+        <h4>開始場面</h4><p class="lc-copy">${escapeHtml(d.openingScene || 'なし')}</p>
+        <div class="lc-actions lc-actions-stack">
+            <button class="lc-btn lc-btn-primary" type="button" data-act="setup-apply">この内容で登録して開始</button>
+            <button class="lc-btn" type="button" data-act="setup-revise">修正に戻る</button>
+        </div>
+    </section>`;
 }
 
-function renderSetupArea() {
-    const area = cmSheetEl ? cmSheetEl.querySelector('.cm-setup-area') : null;
-    if (!area) return;
-    const store = getStore();
-    if (!store) { area.innerHTML = ''; return; }
-    if (store.setupDraft) {
-        area.innerHTML = setupDraftHtml(store.setupDraft);
-        return;
-    }
+function setupViewHtml(store) {
+    const hasData = storeHasStoryData(store);
+    let hero = '';
     if (store.phase === 'setup') {
-        area.innerHTML = `
-            <div class="cm-section-title">初回セットアップ</div>
-            <div class="cm-ops-note">チャットで提案を修正してから、開始ボタンを押してください。</div>
-            <div class="cm-entry-btns">
-                <button class="cm-btn" type="button" data-act="setup-finish" ${setupBusy ? 'disabled' : ''}>${setupBusy ? '作成中…' : 'この設定で開始'}</button>
-                <button class="cm-btn" type="button" data-act="setup-cancel">設定フェーズを中止</button>
-            </div>`;
+        hero = `
+        <section class="lc-hero">
+            <span class="lc-pill lc-pill-violet">設定フェーズ中</span>
+            <h2>漠然とした案を、遊べる設定に。</h2>
+            <p>チャットで希望を送ると、世界・キャラ・場所・初期関係・進行中の糸・開始場面を提案します。直したい所はそのまま返信してください。</p>
+            <button class="lc-btn lc-btn-primary lc-btn-large" type="button" data-act="setup-finish" ${setupBusy ? 'disabled' : ''}>${setupBusy ? '登録内容を作成中…' : 'この設定で開始'}</button>
+            <button class="lc-btn lc-btn-quiet" type="button" data-act="setup-cancel">設定フェーズを中止</button>
+        </section>`;
+    } else if (store.phase === 'active' || hasData) {
+        hero = `
+        <section class="lc-hero">
+            <span class="lc-pill lc-pill-mint">本編</span>
+            <h2>設定は登録済みです。</h2>
+            <p>キャラの関係は「キャラ」、世界の糸は「世界」で確認・調整できます。</p>
+            <div class="lc-actions">
+                <button class="lc-btn lc-btn-primary" type="button" data-act="tab" data-tab="cast">キャラを見る</button>
+                <button class="lc-btn" type="button" data-act="tab" data-tab="world">世界を見る</button>
+            </div>
+        </section>`;
+    } else {
+        hero = `
+        <section class="lc-hero">
+            <span class="lc-pill lc-pill-amber">新規チャット</span>
+            <h2>設定フェーズに入りますか？</h2>
+            <p>「人妻の隣人と少しずつ仲良くなる話」くらいの案から、キャラと場所と初期関係まで補完します。</p>
+            <button class="lc-btn lc-btn-primary lc-btn-large" type="button" data-act="setup-start">設定を始める</button>
+            <div class="lc-actions">
+                <button class="lc-btn" type="button" data-act="setup-skip">通常開始</button>
+                <button class="lc-btn lc-btn-quiet" type="button" data-act="setup-never">このカードでは聞かない</button>
+            </div>
+        </section>`;
+    }
+    return `
+        ${hero}
+        ${setupDraftHtml(store)}
+        <section class="lc-card">
+            <h3>進め方</h3>
+            <ol class="lc-steps">
+                <li><b>提案</b><span>希望を送ると完成案が返る</span></li>
+                <li><b>修正</b><span>年齢・性格・関係・場所をチャットで直す</span></li>
+                <li><b>開始</b><span>確認画面で登録し、設定会話を本編から隠す</span></li>
+            </ol>
+            ${store.setupHiddenRange ? '<button class="lc-btn" type="button" data-act="setup-unhide">隠した設定会話を戻す</button>' : ''}
+        </section>`;
+}
+
+const LC_AXES = [
+    ['familiarity', '親しさ', '#55d6be'],
+    ['trust', '信頼', '#9a8cff'],
+    ['affection', '好意', '#ff7a6b'],
+    ['desire', '欲求', '#f06a8a'],
+    ['wariness', '警戒', '#f4bd62'],
+    ['intimacy', '身体的距離', '#7cc7ff'],
+];
+
+function axisControlHtml(ch, axis, label, color) {
+    const value = clampNumber(ch.state?.[axis], 0, 100, 0);
+    return `
+    <label class="lc-axis" style="--lc-axis:${color}">
+        <span class="lc-axis-head"><b>${label}</b><span data-axis-band>${escapeHtml(relationshipBand(axis, value))}</span><output data-axis-value>${value}</output></span>
+        <input type="range" min="0" max="100" step="1" value="${value}" data-axis="${axis}" aria-label="${label}">
+    </label>`;
+}
+
+function castViewHtml(store) {
+    const names = characterNames(store);
+    if (lcSelectedChar && store.characters[lcSelectedChar]) {
+        return characterDetailHtml(store, lcSelectedChar);
+    }
+    lcSelectedChar = null;
+    const cards = names.map((name) => {
+        const ch = store.characters[name];
+        ensureCharacterShape(ch);
+        return `
+        <button class="lc-card lc-char-card" type="button" data-act="char-open" data-name="${encName(name)}">
+            <span class="lc-char-head">
+                <b>${escapeHtml(name)}</b>
+                <span class="lc-pill ${ch.present ? 'lc-pill-mint' : ''}">${ch.present ? '登場中' : '退場中'}</span>
+            </span>
+            <span class="lc-char-stage">${escapeHtml(ch.state.stage || '初対面')} · ${escapeHtml(ch.state.stance || '様子見')}</span>
+            ${miniBar('好意', ch.state.affection, '#ff7a6b')}
+            ${miniBar('信頼', ch.state.trust, '#9a8cff')}
+            ${miniBar('警戒', ch.state.wariness, '#f4bd62')}
+        </button>`;
+    }).join('');
+    return `
+        <section class="lc-section-head"><div><h2>キャラクター</h2><p>数値は調整用。本編モデルには言葉と境界で渡します。</p></div><span class="lc-pill">${names.length}人</span></section>
+        ${cards || '<section class="lc-card lc-empty">まだキャラクターがいません。セットアップか本編の登場で登録されます。</section>'}
+        <section class="lc-card">
+            <h3>手動で追加</h3>
+            <div class="lc-inline-form">
+                <input class="lc-input" id="lc-new-char" type="text" placeholder="名前">
+                <button class="lc-btn lc-btn-primary" type="button" data-act="char-add">追加</button>
+            </div>
+        </section>`;
+}
+
+function characterDetailHtml(store, name) {
+    const ch = store.characters[name];
+    ensureCharacterShape(ch);
+    const boundaries = ch.boundaries.length
+        ? ch.boundaries.map((b) => `<li>${escapeHtml(b)}</li>`).join('')
+        : '<li class="lc-empty">まだありません</li>';
+    const milestones = ch.milestones.length
+        ? ch.milestones.map((m) => `<li>${escapeHtml(m)}</li>`).join('')
+        : '<li class="lc-empty">まだありません</li>';
+    return `
+    <button class="lc-btn lc-btn-quiet lc-back" type="button" data-act="char-back">← キャラ一覧</button>
+    <section class="lc-hero lc-hero-compact">
+        <span class="lc-pill ${ch.present ? 'lc-pill-mint' : ''}">${ch.present ? '登場中' : '退場中'}</span>
+        <h2>${escapeHtml(name)}</h2>
+        <p>${escapeHtml(ch.state.stage || '初対面')} · ${escapeHtml(ch.state.stance || '様子見')}</p>
+        <div class="lc-actions">
+            <button class="lc-btn" type="button" data-act="char-presence">${ch.present ? '退場にする' : '登場中にする'}</button>
+            <button class="lc-btn" type="button" data-act="char-memory">このキャラの記憶</button>
+        </div>
+    </section>
+    <section class="lc-card">
+        <div class="lc-section-head"><h3>関係パラメータ</h3><span class="lc-pill">0–100</span></div>
+        ${LC_AXES.map(([axis, label, color]) => axisControlHtml(ch, axis, label, color)).join('')}
+        <label class="lc-field"><span>関係段階</span><input class="lc-input" type="text" value="${escapeHtml(ch.state.stage || '')}" data-state-text="stage"></label>
+        <label class="lc-field"><span>主人公への構え</span><input class="lc-input" type="text" value="${escapeHtml(ch.state.stance || '')}" data-state-text="stance"></label>
+        <label class="lc-field"><span>いま越えられない境界</span><textarea class="lc-textarea" rows="2" data-state-text="boundary">${escapeHtml(ch.state.boundary || '')}</textarea></label>
+        <label class="lc-field"><span>直近の変化の根拠</span><textarea class="lc-textarea" rows="2" data-state-text="evidence">${escapeHtml(ch.state.evidence || '')}</textarea></label>
+    </section>
+    <section class="lc-card">
+        <h3>自主性</h3>
+        <label class="lc-field"><span>いま欲しいもの</span><input class="lc-input" type="text" value="${escapeHtml(ch.agenda.want || '')}" data-agenda="want"></label>
+        <label class="lc-field"><span>守りたいもの</span><input class="lc-input" type="text" value="${escapeHtml(ch.agenda.protect || '')}" data-agenda="protect"></label>
+        <label class="lc-field"><span>自分からできる次の一手</span><input class="lc-input" type="text" value="${escapeHtml(ch.agenda.nextMove || '')}" data-agenda="nextMove"></label>
+        <label class="lc-field"><span>抱えている問題</span><input class="lc-input" type="text" value="${escapeHtml(ch.agenda.problem || '')}" data-agenda="problem"></label>
+    </section>
+    <section class="lc-card">
+        <h3>成立した境界</h3><ul class="lc-list">${boundaries}</ul>
+        <h3>関係の節目</h3><ul class="lc-list">${milestones}</ul>
+    </section>
+    <section class="lc-card">
+        <h3>プロフィール</h3>
+        <textarea class="lc-textarea" id="lc-char-profile" rows="7">${escapeHtml(ch.profile || '')}</textarea>
+        <button class="lc-btn lc-btn-primary" type="button" data-act="char-profile-save">プロフィールを保存</button>
+    </section>
+    <section class="lc-card">
+        <h3>名前と削除</h3>
+        <div class="lc-inline-form">
+            <input class="lc-input" id="lc-char-rename" type="text" value="${escapeHtml(name)}">
+            <button class="lc-btn" type="button" data-act="char-rename">改名</button>
+        </div>
+        <button class="lc-btn lc-btn-danger" type="button" data-act="char-delete">このキャラを削除</button>
+    </section>`;
+}
+
+function memoryViewHtml(store) {
+    const names = characterNames(store);
+    if (lcMemoryFilter !== 'world' && !store.characters[lcMemoryFilter]) lcMemoryFilter = 'world';
+    const chips = [
+        `<button class="lc-chip-btn ${lcMemoryFilter === 'world' ? 'is-active' : ''}" type="button" data-act="memory-filter" data-name="world">ワールド</button>`,
+        ...names.map((name) => `<button class="lc-chip-btn ${lcMemoryFilter === name ? 'is-active' : ''}" type="button" data-act="memory-filter" data-name="${encName(name)}">${escapeHtml(name)}</button>`),
+    ].join('');
+    let entries = '';
+    let longTerm = '';
+    if (lcMemoryFilter === 'world') {
+        longTerm = store.worldLongTerm || '';
+        entries = store.worldEntries.slice().reverse().map((e) => entryHtml(e, 'world', '')).join('');
+    } else {
+        const ch = store.characters[lcMemoryFilter];
+        longTerm = ch.longTerm || '';
+        entries = ch.memories.slice().reverse().map((e) => entryHtml(e, 'char', lcMemoryFilter)).join('');
+    }
+    return `
+    <section class="lc-section-head"><div><h2>記憶</h2><p>場面が閉じると主観記憶とワールド記憶を書き分けます。</p></div></section>
+    <section class="lc-stat-grid">
+        <div class="lc-stat"><b>${store.writtenUpTo}</b><span>書込済み</span></div>
+        <div class="lc-stat"><b>${store.appliedUpTo}</b><span>反映済み</span></div>
+        <div class="lc-stat"><b>${presentNames(store).length}</b><span>登場中</span></div>
+    </section>
+    <section class="lc-card">
+        <h3>いまの操作</h3>
+        <div class="lc-actions lc-actions-stack">
+            <button class="lc-btn lc-btn-primary" type="button" data-act="memory-close" ${isWorking ? 'disabled' : ''}>${isWorking ? '記憶を作成中…' : '場面を閉じて記憶を書く'}</button>
+            <button class="lc-btn" type="button" data-act="memory-preview">次に注入される内容を見る</button>
+            <button class="lc-btn" type="button" data-act="memory-last">最後に注入した内容</button>
+        </div>
+        ${lcInjectionView ? `<div class="lc-injection"><div class="lc-section-head"><h4>${escapeHtml(lcInjectionView.title)}</h4><button class="lc-btn lc-btn-quiet" type="button" data-act="memory-preview-close">閉じる</button></div><pre>${escapeHtml(lcInjectionView.text)}</pre></div>` : ''}
+        <details class="lc-details">
+            <summary>履歴の表示を戻す</summary>
+            <div class="lc-actions lc-actions-stack">
+                <button class="lc-btn" type="button" data-act="memory-unapply">反映を解除して履歴を戻す</button>
+                <button class="lc-btn" type="button" data-act="memory-ghost-all">反映済み範囲をすべて表示</button>
+                <button class="lc-btn lc-btn-danger" type="button" data-act="memory-rewind">書込位置を巻き戻す</button>
+            </div>
+        </details>
+    </section>
+    <div class="lc-chips lc-chips-scroll">${chips}</div>
+    ${longTerm ? `<section class="lc-card"><h3>長期記憶</h3><div class="lc-entry-text mes_text">${renderMd(longTerm, lcMemoryFilter === 'world' ? '' : lcMemoryFilter)}</div></section>` : ''}
+    ${entries || '<section class="lc-card lc-empty">この対象の記憶はまだありません。</section>'}`;
+}
+
+function threadHtml(thread) {
+    const heat = clampNumber(thread.heat, 0, 100, 0);
+    return `
+    <article class="lc-card lc-thread ${thread.status === 'resolved' ? 'is-resolved' : ''}">
+        <div class="lc-section-head">
+            <h3>${escapeHtml(thread.title)}</h3>
+            <span class="lc-pill ${thread.status === 'resolved' ? '' : heat >= 70 ? 'lc-pill-rose' : 'lc-pill-amber'}">${thread.status === 'resolved' ? '解決済み' : `熱量 ${heat}`}</span>
+        </div>
+        <div class="lc-heat"><span style="width:${heat}%"></span></div>
+        ${thread.owner ? `<p class="lc-meta">関係者：${escapeHtml(thread.owner)}</p>` : ''}
+        ${thread.detail ? `<p class="lc-copy">${escapeHtml(thread.detail)}</p>` : ''}
+        ${thread.nextTrigger ? `<p class="lc-meta">表へ出る条件：${escapeHtml(thread.nextTrigger)}</p>` : ''}
+        <div class="lc-actions">
+            ${thread.status === 'resolved'
+                ? `<button class="lc-btn" type="button" data-act="thread-reopen" data-id="${escapeHtml(thread.id)}">再開</button>`
+                : `<button class="lc-btn" type="button" data-act="thread-resolve" data-id="${escapeHtml(thread.id)}">解決にする</button>`}
+            <button class="lc-btn lc-btn-danger" type="button" data-act="thread-delete" data-id="${escapeHtml(thread.id)}">削除</button>
+        </div>
+    </article>`;
+}
+
+function worldViewHtml(store) {
+    const threads = (store.threads || []).slice().sort((a, b) => (b.heat || 0) - (a.heat || 0));
+    const locNames = Object.keys(store.locations || {}).sort((a, b) => a.localeCompare(b, 'ja'));
+    if (lcSelectedLoc && !store.locations[lcSelectedLoc]) lcSelectedLoc = null;
+    const selected = lcSelectedLoc ? store.locations[lcSelectedLoc] : null;
+    return `
+    <section class="lc-section-head"><div><h2>リビングワールド</h2><p>疑い・約束・期限・第三者の動きを、因果のある糸として進めます。</p></div><span class="lc-pill">${threads.filter((t) => t.status !== 'resolved').length}本</span></section>
+    ${threads.map(threadHtml).join('') || '<section class="lc-card lc-empty">進行中の糸はまだありません。</section>'}
+    <section class="lc-card">
+        <h3>糸を追加</h3>
+        <label class="lc-field"><span>題名</span><input class="lc-input" id="lc-thread-title" type="text" placeholder="夫が帰宅時刻の変化に気づく"></label>
+        <label class="lc-field"><span>関係者</span><input class="lc-input" id="lc-thread-owner" type="text" placeholder="真希、夫"></label>
+        <label class="lc-field"><span>内容</span><textarea class="lc-textarea" id="lc-thread-detail" rows="3"></textarea></label>
+        <label class="lc-field"><span>表へ出る条件</span><input class="lc-input" id="lc-thread-trigger" type="text" placeholder="次に夫と顔を合わせた時"></label>
+        <label class="lc-field"><span>熱量</span><input class="lc-input" id="lc-thread-heat" type="number" min="0" max="100" value="30"></label>
+        <button class="lc-btn lc-btn-primary" type="button" data-act="thread-add">糸を追加</button>
+    </section>
+    <section class="lc-card">
+        <div class="lc-section-head"><h3>場所</h3><span class="lc-pill">${store.currentLocation ? `現在地：${escapeHtml(store.currentLocation)}` : '現在地未設定'}</span></div>
+        <div class="lc-chips">
+            ${locNames.map((name) => `<button class="lc-chip-btn ${lcSelectedLoc === name ? 'is-active' : ''}" type="button" data-act="loc-open" data-name="${encName(name)}">${name === store.currentLocation ? '📍 ' : ''}${escapeHtml(name)}</button>`).join('') || '<span class="lc-empty">場所はまだありません</span>'}
+        </div>
+        ${selected ? `
+            <h4>${escapeHtml(lcSelectedLoc)}</h4>
+            <textarea class="lc-textarea" id="lc-loc-detail" rows="5">${escapeHtml(selected.detail || '')}</textarea>
+            <div class="lc-actions">
+                <button class="lc-btn lc-btn-primary" type="button" data-act="loc-save">保存</button>
+                <button class="lc-btn" type="button" data-act="loc-current">現在地にする</button>
+                <button class="lc-btn lc-btn-danger" type="button" data-act="loc-delete">削除</button>
+            </div>` : ''}
+        <div class="lc-inline-form">
+            <input class="lc-input" id="lc-new-loc" type="text" placeholder="新しい場所">
+            <button class="lc-btn" type="button" data-act="loc-add">追加</button>
+        </div>
+    </section>
+    <section class="lc-card">
+        <h3>世界設定</h3>
+        <textarea class="lc-textarea" id="lc-world-setting" rows="6">${escapeHtml(store.worldSetting || '')}</textarea>
+        <button class="lc-btn lc-btn-primary" type="button" data-act="world-save">世界設定を保存</button>
+    </section>`;
+}
+
+function settingToggle(key, label, hint) {
+    const s = getSettings();
+    return `
+    <label class="lc-setting-row">
+        <span><b>${label}</b>${hint ? `<small>${hint}</small>` : ''}</span>
+        <input type="checkbox" data-setting="${key}" ${s[key] ? 'checked' : ''}>
+    </label>`;
+}
+function settingNumber(key, label, min, max, step = 1) {
+    const s = getSettings();
+    return `<label class="lc-field"><span>${label}</span><input class="lc-input" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(s[key])}" data-setting="${key}" data-setting-type="number"></label>`;
+}
+function settingSelect(key, label, options) {
+    const s = getSettings();
+    return `<label class="lc-field"><span>${label}</span><select class="lc-input" data-setting="${key}">${options.map(([v, text]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${text}</option>`).join('')}</select></label>`;
+}
+
+function settingsViewHtml() {
+    const s = getSettings();
+    return `
+    <section class="lc-section-head"><div><h2>設定</h2><p>変更はその場で保存されます。</p></div></section>
+    <section class="lc-card">
+        <h3>基本</h3>
+        ${settingToggle('enabled', 'Living Castを有効にする')}
+        ${settingSelect('setupPromptMode', '新規チャットの設定フェーズ', [['ask', '毎回聞く'], ['always', 'バナーを出す'], ['never', '聞かない']])}
+        ${settingToggle('dynamicPrompts', '宣言ルールを動的に注入', 'ONならプリセットへ宣言ルールを貼る必要はありません')}
+        ${settingSelect('injectionMethod', '記憶の注入方法', [['interceptor', '生成直前に差し込む'], ['extension', '拡張プロンプトとして登録']])}
+        ${settingToggle('ghostVisuals', '記憶済みメッセージを薄く表示')}
+        ${settingNumber('memoryBudgetTokens', '記憶の予算（トークン）', 500, 20000, 100)}
+        ${settingNumber('keepTailMessages', '常に生で残す直近メッセージ', 0, 50)}
+    </section>
+    <section class="lc-card">
+        <h3>記憶を書くタイミング</h3>
+        ${settingNumber('sceneThresholdTokens', '未書込トークンの目安', 500, 30000, 100)}
+        ${settingNumber('sceneTurnLimit', '未書込の返答数', 1, 50)}
+        ${settingNumber('foldCharThreshold', '長期記憶へ圧縮する文字数', 500, 30000, 100)}
+        ${settingNumber('summarizerResponseLength', '記憶作成の出力上限', 256, 16000, 128)}
+    </section>
+    <section class="lc-card">
+        <h3>記憶を書くモデル</h3>
+        ${settingSelect('connectionSource', '接続方法', [['default', 'メインAPI'], ['profile', '接続プロファイル'], ['openai', 'OpenAI互換'], ['ollama', 'Ollama']])}
+        ${s.connectionSource === 'profile' ? '<label class="lc-field"><span>プロファイル</span><select class="lc-input" id="lc-profile-select" data-setting="profileId"></select></label>' : ''}
+        ${s.connectionSource === 'openai' ? `
+            <label class="lc-field"><span>ベースURL</span><input class="lc-input" type="text" value="${escapeHtml(s.openaiUrl || '')}" data-setting="openaiUrl"></label>
+            <label class="lc-field"><span>APIキー</span><input class="lc-input" type="password" value="${escapeHtml(s.openaiKey || '')}" data-setting="openaiKey" autocomplete="off"></label>
+            <label class="lc-field"><span>モデル</span><input class="lc-input" type="text" value="${escapeHtml(s.openaiModel || '')}" data-setting="openaiModel"></label>` : ''}
+        ${s.connectionSource === 'ollama' ? `
+            <label class="lc-field"><span>Ollama URL</span><input class="lc-input" type="text" value="${escapeHtml(s.ollamaUrl || '')}" data-setting="ollamaUrl"></label>
+            <label class="lc-field"><span>モデル</span><input class="lc-input" type="text" value="${escapeHtml(s.ollamaModel || '')}" data-setting="ollamaModel"></label>` : ''}
+        <details class="lc-details">
+            <summary>記憶作成プロンプト</summary>
+            <label class="lc-field"><span>システム</span><textarea class="lc-textarea" rows="7" data-setting="writerSystemPrompt">${escapeHtml(s.writerSystemPrompt || '')}</textarea></label>
+            <label class="lc-field"><span>ユーザー</span><textarea class="lc-textarea" rows="10" data-setting="writerUserPrompt">${escapeHtml(s.writerUserPrompt || '')}</textarea></label>
+            <button class="lc-btn" type="button" data-act="settings-reset-prompts">プロンプトを初期値に戻す</button>
+        </details>
+    </section>
+    <section class="lc-card">
+        <h3>データ</h3>
+        <p class="lc-copy">このチャットのLiving Castデータを消去します。Cast Memory側の旧データは残ります。</p>
+        <button class="lc-btn lc-btn-danger" type="button" data-act="data-clear">このチャットのデータを全消去</button>
+    </section>`;
+}
+
+function renderApp(force = false) {
+    const el = buildAppContent();
+    const store = getStore();
+    if (!store) {
+        el.innerHTML = '<div class="lc-empty">チャットが開かれていません。</div>';
         return;
     }
-    const canStart = !storeHasStoryData(store);
-    area.innerHTML = `
-        <div class="cm-section-title">初回セットアップ</div>
-        <div class="cm-ops-note">${canStart ? '漠然とした案から、キャラ・場所・初期関係・進行中の糸を作ります。' : 'すでに登録データがあるため、初回セットアップは開始できません。'}</div>
-        <div class="cm-entry-btns">
-            ${canStart ? '<button class="cm-btn" type="button" data-act="setup-start">設定フェーズを開始</button>' : ''}
-            ${store.setupHiddenRange ? '<button class="cm-btn" type="button" data-act="setup-unhide">設定会話を戻す</button>' : ''}
-        </div>`;
+    const active = document.activeElement;
+    if (!force && active && el.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+        const status = el.querySelector('.lc-status');
+        if (status) status.textContent = statusText();
+        return;
+    }
+    const views = {
+        setup: setupViewHtml,
+        cast: castViewHtml,
+        memory: memoryViewHtml,
+        world: worldViewHtml,
+        settings: settingsViewHtml,
+    };
+    el.innerHTML = `
+        <header class="lc-header">
+            <div>
+                <h1>Living Cast</h1>
+                <p class="lc-status">${escapeHtml(statusText())}</p>
+            </div>
+            <span class="lc-pill ${store.phase === 'setup' ? 'lc-pill-violet' : store.phase === 'active' ? 'lc-pill-mint' : 'lc-pill-amber'}">${phaseLabel(store.phase)}</span>
+        </header>
+        <nav class="lc-tabs" aria-label="Living Cast">
+            ${LC_TABS.map(([key, label]) => `<button type="button" class="${lcTab === key ? 'is-active' : ''}" data-act="tab" data-tab="${key}">${label}</button>`).join('')}
+        </nav>
+        <main class="lc-scroll">${(views[lcTab] || setupViewHtml)(store)}</main>`;
+    populateProfileSelect();
 }
 
-function renderSheet() {
-    if (!cmSheetEl) return;
-    cmSheetEl.querySelectorAll('.cm-tab').forEach(t => {
-        t.classList.toggle('cm-tab-active', t.dataset.tab === cmTab);
-    });
-    const cast = cmSheetEl.querySelector('.cm-view-cast');
-    const world = cmSheetEl.querySelector('.cm-view-world');
-    const ops = cmSheetEl.querySelector('.cm-view-ops');
-    if (cast) cast.hidden = cmTab !== 'cast';
-    if (world) world.hidden = cmTab !== 'world';
-    if (ops) ops.hidden = cmTab !== 'ops';
-    renderCastView();
-    renderWorldView();
-    renderSetupArea();
-    const status = cmSheetEl.querySelector('.cm-sheet-status');
-    if (status) status.textContent = statusText();
+function populateProfileSelect() {
+    const select = lcAppEl?.querySelector('#lc-profile-select');
+    if (!select) return;
+    try {
+        const cm = SillyTavern.getContext().extensionSettings.connectionManager;
+        if (cm && typeof cm.handleDropdown === 'function') {
+            cm.handleDropdown(select, '接続プロファイルを選択', { initialValue: getSettings().profileId || '' });
+        }
+    } catch (e) { /* profile list is best-effort */ }
 }
 
-// ─── Sheet actions ───────────────────────────────────────────────────────────
-
-async function onSheetClick(e) {
+async function onAppClick(e) {
     const btn = e.target.closest('[data-act]');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     const act = btn.dataset.act;
     const store = getStore();
-
     if (act === 'tab') {
-        cmTab = btn.dataset.tab;
-        renderSheet();
+        lcTab = btn.dataset.tab;
+        renderApp(true);
         return;
     }
     if (!store) return;
+    const value = (selector) => lcAppEl.querySelector(selector)?.value?.trim() || '';
 
     switch (act) {
-        case 'char-open':
-            cmSelectedChar = decName(btn.dataset.name);
-            renderSheet();
+        case 'setup-start': startSetup(); renderApp(true); break;
+        case 'setup-skip': skipSetup(false); renderApp(true); break;
+        case 'setup-never': skipSetup(true); renderApp(true); break;
+        case 'setup-cancel': cancelSetup(); renderApp(true); break;
+        case 'setup-finish': await extractSetupDraft(); renderApp(true); break;
+        case 'setup-apply': if (applySetupDraft()) renderApp(true); break;
+        case 'setup-revise':
+            store.setupDraft = null;
+            saveStore();
+            renderApp(true);
+            toastr.info('設定の修正に戻りました', 'Living Cast');
             break;
-        case 'char-back':
-            cmSelectedChar = null;
-            renderSheet();
+        case 'setup-unhide':
+            unmarkSetupMessages();
+            updateUI();
+            renderApp(true);
+            toastr.success('設定会話をプロンプトに戻しました', 'Living Cast');
             break;
-        case 'presence-toggle': {
-            const name = decName(btn.dataset.name);
-            const ch = store.characters[name];
+
+        case 'char-open': lcSelectedChar = decName(btn.dataset.name); renderApp(true); break;
+        case 'char-back': lcSelectedChar = null; renderApp(true); break;
+        case 'char-add': {
+            const name = value('#lc-new-char');
+            if (!name) { toastr.warning('名前を入力してください', 'Living Cast'); break; }
+            getCharacter(store, name);
+            lcSelectedChar = name;
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'char-presence': {
+            const ch = store.characters[lcSelectedChar];
             if (!ch) break;
             ch.present = !ch.present;
             ch.updated = Date.now();
             const { chat } = SillyTavern.getContext();
-            store.presence.push({ index: Math.max(0, (chat?.length || 1) - 1), name, action: ch.present ? 'login' : 'logout' });
+            store.presence.push({ index: Math.max(0, (chat?.length || 1) - 1), name: lcSelectedChar, action: ch.present ? 'login' : 'logout' });
             saveStore();
-            renderSheet();
-            updateFloat();
+            renderApp(true);
+            updateLauncher();
+            break;
+        }
+        case 'char-memory':
+            lcMemoryFilter = lcSelectedChar || 'world';
+            lcTab = 'memory';
+            renderApp(true);
+            break;
+        case 'char-profile-save': {
+            const ch = store.characters[lcSelectedChar];
+            if (!ch) break;
+            ch.profile = value('#lc-char-profile');
+            ch.updated = Date.now();
+            saveStore();
+            toastr.success('プロフィールを保存しました', 'Living Cast');
             break;
         }
         case 'char-rename': {
-            const name = decName(btn.dataset.name);
-            const newName = (prompt(`「${name}」の新しい名前（判明した本名など）`, name) || '').trim();
-            if (!newName || newName === name) break;
-            if (!renameCharacter(store, name, newName)) { toastr.error('名前を変更できませんでした', 'Living Cast'); break; }
-            if (cmSelectedChar === name) cmSelectedChar = newName;
+            const oldName = lcSelectedChar;
+            const newName = value('#lc-char-rename');
+            if (!oldName || !newName || newName === oldName) break;
+            if (!renameCharacter(store, oldName, newName)) { toastr.error('名前を変更できませんでした', 'Living Cast'); break; }
+            lcSelectedChar = newName;
+            if (lcMemoryFilter === oldName) lcMemoryFilter = newName;
             saveStore();
-            renderSheet();
-            toastr.success(`「${name}」→「${newName}」に変更しました`, 'Living Cast');
+            renderApp(true);
             break;
         }
-        case 'char-del': {
-            const name = decName(btn.dataset.name);
-            if (!confirm(`キャラクター「${name}」とその記憶を全て削除しますか？`)) break;
+        case 'char-delete': {
+            const name = lcSelectedChar;
+            if (!name || !confirm(`キャラクター「${name}」とその記憶をすべて削除しますか？`)) break;
             delete store.characters[name];
-            store.presence = store.presence.filter(p => p.name !== name);
-            if (cmSelectedChar === name) cmSelectedChar = null;
+            store.presence = store.presence.filter((p) => p.name !== name);
+            lcSelectedChar = null;
             saveStore();
-            renderSheet();
+            renderApp(true);
             break;
         }
-        case 'char-add': {
-            const input = cmSheetEl.querySelector('.cm-addchar-name');
-            const name = (input?.value || '').trim();
-            if (!name) { toastr.warning('名前を入力してください', 'Living Cast'); break; }
-            getCharacter(store, name);
-            if (input) input.value = '';
-            saveStore();
-            cmSelectedChar = name;
-            cmTab = 'cast';
-            renderSheet();
-            toastr.success(`「${name}」を追加しました`, 'Living Cast');
+
+        case 'memory-filter':
+            lcMemoryFilter = btn.dataset.name === 'world' ? 'world' : decName(btn.dataset.name);
+            renderApp(true);
+            break;
+        case 'memory-close': {
+            if (isWorking) break;
+            toastr.info('場面を閉じて記憶を書いています…', 'Living Cast');
+            const ok = await maybeWriteScene(true);
+            if (ok) toastr.success('記憶を書き込みました', 'Living Cast');
+            else if (lastWriterError) toastr.error(`書き込みエラー: ${lastWriterError}`, 'Living Cast');
+            else toastr.info('書く対象がありませんでした', 'Living Cast');
+            renderApp(true);
             break;
         }
-        case 'profile-edit':
-            cmSheetEl.querySelector('.cm-profile-edit').hidden = false;
-            break;
-        case 'profile-cancel':
-            cmSheetEl.querySelector('.cm-profile-edit').hidden = true;
-            break;
-        case 'profile-save': {
-            const name = decName(btn.dataset.name);
-            const ta = cmSheetEl.querySelector('.cm-profile-edit .cm-edit-text');
-            const ch = store.characters[name];
-            if (ch && ta) {
-                ch.profile = ta.value.trim();
-                ch.updated = Date.now();
-                saveStore();
-                toastr.success('プロフィールを保存しました', 'Living Cast');
-            }
-            renderSheet();
+        case 'memory-preview': {
+            const s = getSettings();
+            const { combined } = await buildInjection(store, s.memoryBudgetTokens + 800);
+            const tokens = combined ? await estimateTextTokens(combined) : 0;
+            lcInjectionView = { title: `注入プレビュー（約${tokens} tok）`, text: combined || '現在の状態では注入される内容がありません' };
+            renderApp(true);
             break;
         }
-        case 'loc-open': {
-            cmSelectedLoc = decName(btn.dataset.name);
-            cmTab = 'world';
-            renderSheet();
+        case 'memory-last': {
+            const tokens = lastInjected.text ? await estimateTextTokens(lastInjected.text) : 0;
+            lcInjectionView = {
+                title: lastInjected.text ? `最後の注入（${formatDate(lastInjected.at)}・約${tokens} tok）` : '最後の注入',
+                text: lastInjected.text || 'まだ注入の記録がありません。このセッションで生成すると記録されます。',
+            };
+            renderApp(true);
             break;
         }
-        case 'loc-back':
-            cmSelectedLoc = null;
-            renderSheet();
+        case 'memory-preview-close': lcInjectionView = null; renderApp(true); break;
+        case 'memory-unapply':
+            unapplyAll();
+            try { await SillyTavern.getContext().saveChat(); } catch (err) { /* noop */ }
+            toastr.success('反映を解除しました', 'Living Cast');
+            renderApp(true);
             break;
-        case 'loc-add': {
-            const input = cmSheetEl.querySelector('.cm-addloc-name');
-            const name = (input?.value || '').trim();
-            if (!name) { toastr.warning('場所名を入力してください', 'Living Cast'); break; }
-            getLocation(store, name);
-            saveStore();
-            cmSelectedLoc = name;
-            updateUI();
-            toastr.success(`場所「${name}」を追加しました`, 'Living Cast');
-            break;
-        }
-        case 'loc-del': {
-            const name = decName(btn.dataset.name);
-            if (!confirm(`場所「${name}」を削除しますか？`)) break;
-            delete store.locations[name];
-            if (store.currentLocation === name) store.currentLocation = '';
-            if (cmSelectedLoc === name) cmSelectedLoc = null;
-            saveStore();
-            updateUI();
+        case 'memory-ghost-all': {
+            const target = ghostTarget(store);
+            if (target < 0) { toastr.info('まだ記憶に書かれた範囲がありません', 'Living Cast'); break; }
+            if (target <= store.appliedUpTo) { toastr.info('書込済みの範囲はすでに隠れています', 'Living Cast'); break; }
+            if (!confirm(`メッセージ${target}までを隠します。記憶は注入され続け、「反映を解除」で戻せます。`)) break;
+            const done = ghostAllNow();
+            try { await SillyTavern.getContext().saveChat(); } catch (err) { /* noop */ }
+            toastr.success(`メッセージ${done}まで隠しました`, 'Living Cast');
+            renderApp(true);
             break;
         }
-        case 'loc-here': {
-            const name = decName(btn.dataset.name);
-            store.currentLocation = store.currentLocation === name ? '' : name;
-            saveStore();
-            updateUI();
-            break;
-        }
-        case 'loc-edit':
-            cmSheetEl.querySelector('.cm-loc-edit').hidden = false;
-            break;
-        case 'loc-cancel':
-            cmSheetEl.querySelector('.cm-loc-edit').hidden = true;
-            break;
-        case 'loc-save': {
-            const name = decName(btn.dataset.name);
-            const ta = cmSheetEl.querySelector('.cm-loc-edit .cm-edit-text');
-            const loc = store.locations[name];
-            if (ta && loc) {
-                loc.detail = ta.value.trim();
-                loc.updated = Date.now();
-                saveStore();
-                toastr.success('場所の詳細を保存しました', 'Living Cast');
-            }
-            updateUI();
-            break;
-        }
-        case 'world-edit':
-            cmSheetEl.querySelector('.cm-world-edit').hidden = false;
-            break;
-        case 'world-cancel':
-            cmSheetEl.querySelector('.cm-world-edit').hidden = true;
-            break;
-        case 'world-save': {
-            const ta = cmSheetEl.querySelector('.cm-world-edit .cm-edit-text');
-            if (ta) {
-                store.worldSetting = ta.value.trim();
-                saveStore();
-                toastr.success('ワールド情報を保存しました', 'Living Cast');
-            }
-            renderSheet();
+        case 'memory-rewind': {
+            if (isWorking || !store.lastWrite) { toastr.info('取り消せる書き込みがありません', 'Living Cast'); break; }
+            if (!confirm('最後の書き込みを取り消して、同じ範囲を書き直しますか？')) break;
+            const ok = await rewindLastWrite();
+            if (ok) toastr.success('書き直しました', 'Living Cast');
+            else if (lastWriterError) toastr.error(`書き直しエラー: ${lastWriterError}`, 'Living Cast');
+            renderApp(true);
             break;
         }
         case 'entry-orig': {
-            const entryEl = btn.closest('.cm-entry');
-            const orig = entryEl ? entryEl.querySelector('.cm-orig') : null;
-            if (!orig) break;
+            const entryEl = btn.closest('.lc-entry');
+            const orig = entryEl?.querySelector('.lc-orig');
+            if (!entryEl || !orig) break;
             if (orig.hidden && !orig.dataset.loaded) {
-                const kind = entryEl.dataset.kind;
-                const id = entryEl.dataset.id;
                 const name = decName(entryEl.dataset.name);
-                const entry = kind === 'world'
-                    ? store.worldEntries.find(x => x.id === id)
-                    : store.characters[name]?.memories.find(x => x.id === id);
+                const entry = entryEl.dataset.kind === 'world'
+                    ? store.worldEntries.find((x) => x.id === entryEl.dataset.id)
+                    : store.characters[name]?.memories.find((x) => x.id === entryEl.dataset.id);
                 if (entry) {
                     orig.innerHTML = originalHtml(entry.start, entry.end);
                     orig.dataset.loaded = '1';
                 }
             }
             orig.hidden = !orig.hidden;
+            btn.textContent = orig.hidden ? '原文を見る' : '原文を閉じる';
             break;
         }
         case 'entry-del': {
-            const entryEl = btn.closest('.cm-entry');
-            if (!entryEl) break;
-            if (!confirm('この記憶を削除しますか？（対応する原文は既に隠れている場合、情報が失われます）')) break;
-            const kind = entryEl.dataset.kind;
-            const id = entryEl.dataset.id;
+            const entryEl = btn.closest('.lc-entry');
+            if (!entryEl || !confirm('この記憶を削除しますか？')) break;
             const name = decName(entryEl.dataset.name);
-            if (kind === 'world') {
-                store.worldEntries = store.worldEntries.filter(x => x.id !== id);
+            if (entryEl.dataset.kind === 'world') {
+                store.worldEntries = store.worldEntries.filter((x) => x.id !== entryEl.dataset.id);
             } else if (store.characters[name]) {
-                store.characters[name].memories = store.characters[name].memories.filter(x => x.id !== id);
+                store.characters[name].memories = store.characters[name].memories.filter((x) => x.id !== entryEl.dataset.id);
             }
             saveStore();
-            renderSheet();
+            renderApp(true);
             break;
         }
-        case 'inj-last': {
-            const view = cmSheetEl.querySelector('.cm-inj-view');
-            const meta = cmSheetEl.querySelector('.cm-inj-meta');
-            if (!view) break;
-            if (!lastInjected.text) {
-                meta.textContent = 'まだ注入の記録がありません（このセッションで生成すると記録されます）';
-                view.hidden = true;
-                break;
-            }
-            const tokens = await estimateTextTokens(lastInjected.text);
-            meta.textContent = `前回生成 ${formatDate(lastInjected.at)} の注入 — 約 ${tokens} tok / ${lastInjected.text.length} 字`;
-            view.textContent = lastInjected.text;
-            view.hidden = false;
-            break;
-        }
-        case 'inj-preview': {
-            const view = cmSheetEl.querySelector('.cm-inj-view');
-            const meta = cmSheetEl.querySelector('.cm-inj-meta');
-            if (!view) break;
-            const s = getSettings();
-            const { combined: text } = await buildInjection(store, s.memoryBudgetTokens + 800);
-            if (!text) {
-                meta.textContent = '現在の状態では注入される内容がありません';
-                view.hidden = true;
-                break;
-            }
-            const tokens = await estimateTextTokens(text);
-            meta.textContent = `現在の状態での注入プレビュー — 約 ${tokens} tok / ${text.length} 字`;
-            view.textContent = text;
-            view.hidden = false;
-            break;
-        }
-        case 'setup-start':
-            startSetup();
-            renderSheet();
-            break;
-        case 'setup-finish':
-            await extractSetupDraft();
-            renderSheet();
-            break;
-        case 'setup-approve':
-            if (applySetupDraft()) renderSheet();
-            break;
-        case 'setup-discard':
-            store.setupDraft = null;
+
+        case 'thread-add': {
+            const title = value('#lc-thread-title');
+            if (!title) { toastr.warning('糸の題名を入力してください', 'Living Cast'); break; }
+            store.threads = Array.isArray(store.threads) ? store.threads : [];
+            store.threads.push({
+                id: newId(),
+                title,
+                owner: value('#lc-thread-owner'),
+                detail: value('#lc-thread-detail'),
+                nextTrigger: value('#lc-thread-trigger'),
+                heat: clampNumber(value('#lc-thread-heat'), 0, 100, 30),
+                status: 'active',
+                updated: Date.now(),
+            });
             saveStore();
-            renderSheet();
-            toastr.info('設定の修正に戻りました', 'Living Cast');
-            break;
-        case 'setup-cancel':
-            cancelSetup();
-            renderSheet();
-            break;
-        case 'setup-unhide':
-            unmarkSetupMessages();
-            updateUI();
-            renderSheet();
-            toastr.success('設定会話をプロンプトに戻しました', 'Living Cast');
-            break;
-        case 'state-save': {
-            const name = decName(btn.dataset.name);
-            const ch = store.characters[name];
-            if (!ch) break;
-            ensureCharacterShape(ch);
-            cmSheetEl.querySelectorAll('.cm-state-input').forEach(input => {
-                ch.state[input.dataset.axis] = clampNumber(input.value, 0, 100, ch.state[input.dataset.axis]);
-            });
-            cmSheetEl.querySelectorAll('[data-state-text]').forEach(input => {
-                ch.state[input.dataset.stateText] = input.value.trim();
-            });
-            cmSheetEl.querySelectorAll('[data-agenda]').forEach(input => {
-                ch.agenda[input.dataset.agenda] = input.value.trim();
-            });
-            ch.updated = Date.now();
-            saveStore();
-            renderSheet();
-            toastr.success('関係状態を保存しました', 'Living Cast');
+            renderApp(true);
             break;
         }
         case 'thread-resolve': {
-            const th = (store.threads || []).find(x => x.id === btn.dataset.id);
-            if (th) { th.status = 'resolved'; th.heat = 0; saveStore(); renderSheet(); }
+            const thread = (store.threads || []).find((x) => x.id === btn.dataset.id);
+            if (thread) { thread.status = 'resolved'; thread.heat = 0; thread.updated = Date.now(); saveStore(); renderApp(true); }
             break;
         }
-        case 'thread-del':
-            store.threads = (store.threads || []).filter(x => x.id !== btn.dataset.id);
+        case 'thread-reopen': {
+            const thread = (store.threads || []).find((x) => x.id === btn.dataset.id);
+            if (thread) { thread.status = 'active'; thread.heat = Math.max(20, thread.heat || 0); thread.updated = Date.now(); saveStore(); renderApp(true); }
+            break;
+        }
+        case 'thread-delete':
+            store.threads = (store.threads || []).filter((x) => x.id !== btn.dataset.id);
             saveStore();
-            renderSheet();
+            renderApp(true);
             break;
-        case 'scene-close': {            if (isWorking) { toastr.info('作業中です…', 'Living Cast'); break; }
-            toastr.info('場面を締めて記憶を書いています…', 'Living Cast');
-            const ok = await maybeWriteScene(true);
-            if (ok) toastr.success('記憶を書き込みました', 'Living Cast');
-            else if (lastWriterError) toastr.error(`書き込みエラー: ${lastWriterError}`, 'Living Cast');
-            else toastr.info('書く対象がありませんでした', 'Living Cast');
-            renderSheet();
-            break;
-        }
-        case 'ghost-all': {
-            const target = ghostTarget(store);
-            if (target < 0) { toastr.info('まだ記憶に書かれた範囲がありません', 'Living Cast'); break; }
-            if (target <= store.appliedUpTo) { toastr.info('書込済みの範囲はすでに全部ゴースト化されています', 'Living Cast'); break; }
-            if (!confirm(`メッセージ ${target} までをゴースト化します。直近を生で残すルールより優先して、書込済みの範囲を全部隠します（記憶は注入され続けます。「反映を解除」で戻せます）。`)) break;
-            const done = ghostAllNow();
-            try { await SillyTavern.getContext().saveChat(); } catch (err) { /* noop */ }
-            toastr.success(`メッセージ ${done} までゴースト化しました`, 'Living Cast');
-            renderSheet();
+        case 'loc-open': lcSelectedLoc = decName(btn.dataset.name); renderApp(true); break;
+        case 'loc-add': {
+            const name = value('#lc-new-loc');
+            if (!name) { toastr.warning('場所名を入力してください', 'Living Cast'); break; }
+            getLocation(store, name);
+            lcSelectedLoc = name;
+            saveStore();
+            renderApp(true);
             break;
         }
-        case 'rewind': {
-            if (isWorking) { toastr.info('作業中です…', 'Living Cast'); break; }
-            const st = getStore();
-            if (!st?.lastWrite) { toastr.info('取り消せる書き込みがありません', 'Living Cast'); break; }
-            if (!confirm('最後の書き込み（キャラ記憶・ワールド記憶）を取り消して、同じ範囲を書き直しますか？')) break;
-            toastr.info('最後の書き込みを書き直しています…', 'Living Cast');
-            const ok = await rewindLastWrite();
-            if (ok) toastr.success('書き直しました', 'Living Cast');
-            else if (lastWriterError) toastr.error(`書き直しエラー: ${lastWriterError}`, 'Living Cast');
-            else toastr.info('書き直せませんでした', 'Living Cast');
-            renderSheet();
+        case 'loc-save': {
+            const loc = store.locations[lcSelectedLoc];
+            if (!loc) break;
+            loc.detail = value('#lc-loc-detail');
+            loc.updated = Date.now();
+            saveStore();
+            toastr.success('場所を保存しました', 'Living Cast');
             break;
         }
-        case 'unapply': {
-            unapplyAll();
-            try { await SillyTavern.getContext().saveChat(); } catch (err) { /* noop */ }
-            toastr.success('反映を解除しました。原文が全てプロンプトに戻ります', 'Living Cast');
-            renderSheet();
+        case 'loc-current':
+            store.currentLocation = store.currentLocation === lcSelectedLoc ? '' : lcSelectedLoc;
+            saveStore();
+            renderApp(true);
+            break;
+        case 'loc-delete': {
+            const name = lcSelectedLoc;
+            if (!name || !confirm(`場所「${name}」を削除しますか？`)) break;
+            delete store.locations[name];
+            if (store.currentLocation === name) store.currentLocation = '';
+            lcSelectedLoc = null;
+            saveStore();
+            renderApp(true);
             break;
         }
-        case 'clear': {
-            if (!confirm('Living Cast の全データ（キャラ・記憶・ワールド）を消去しますか？原文は全て戻ります。')) break;
+        case 'world-save':
+            store.worldSetting = value('#lc-world-setting');
+            saveStore();
+            toastr.success('世界設定を保存しました', 'Living Cast');
+            break;
+
+        case 'settings-reset-prompts': {
+            const s = getSettings();
+            s.writerSystemPrompt = defaultSettings.writerSystemPrompt;
+            s.writerUserPrompt = defaultSettings.writerUserPrompt;
+            saveSettings();
+            renderApp(true);
+            break;
+        }
+        case 'data-clear':
+            if (!confirm('このチャットのLiving Castデータをすべて消去しますか？原文は戻ります。')) break;
             await clearAllData();
-            cmSelectedChar = null;
-            renderSheet();
+            lcSelectedChar = null;
+            lcSelectedLoc = null;
+            lcMemoryFilter = 'world';
+            lcTab = 'setup';
+            renderApp(true);
             break;
-        }
     }
 }
 
-// ─── Status / FAB ────────────────────────────────────────────────────────────
-
-function statusText() {
+function onAppInput(e) {
+    const target = e.target;
     const store = getStore();
-    if (!store) return 'チャットが開かれていません';
-    const names = characterNames(store);
-    const present = presentNames(store).length;
-    const est = tokenCountSource === 'estimate' ? '（概算）' : '';
-    let tok;
-    if (lastTokenEstimate >= 0 && lastInjectedTokens >= 0) {
-        tok = `送信合計 ≈ ${lastTokenEstimate + lastInjectedTokens} tok${est}（履歴 ${lastTokenEstimate} ＋ 注入 ${lastInjectedTokens}）`;
-    } else if (lastTokenEstimate >= 0) {
-        tok = `履歴 ≈ ${lastTokenEstimate} tok${est}`;
+    if (target.matches('[data-axis]') && store && lcSelectedChar) {
+        const ch = store.characters[lcSelectedChar];
+        if (!ch) return;
+        ensureCharacterShape(ch);
+        const axis = target.dataset.axis;
+        const value = clampNumber(target.value, 0, 100, 0);
+        ch.state[axis] = value;
+        ch.updated = Date.now();
+        const wrap = target.closest('.lc-axis');
+        const output = wrap?.querySelector('[data-axis-value]');
+        const band = wrap?.querySelector('[data-axis-band]');
+        if (output) output.textContent = String(value);
+        if (band) band.textContent = relationshipBand(axis, value);
+        saveStore();
+        return;
+    }
+    if (target.matches('[data-setting]')) {
+        updateSettingFromInput(target, false);
+    }
+}
+
+function onAppChange(e) {
+    const target = e.target;
+    const store = getStore();
+    if (!store) return;
+    if (target.matches('[data-setting]')) {
+        updateSettingFromInput(target, true);
+        if (['connectionSource', 'setupPromptMode', 'dynamicPrompts', 'injectionMethod', 'enabled'].includes(target.dataset.setting)) {
+            renderApp(true);
+            renderSetupBanner();
+            updateLauncher();
+            syncSettingsDrawer();
+        }
+        return;
+    }
+    const ch = lcSelectedChar ? store.characters[lcSelectedChar] : null;
+    if (!ch) return;
+    ensureCharacterShape(ch);
+    if (target.matches('[data-state-text]')) {
+        ch.state[target.dataset.stateText] = target.value.trim();
+    } else if (target.matches('[data-agenda]')) {
+        ch.agenda[target.dataset.agenda] = target.value.trim();
     } else {
-        tok = '履歴 ≈ ? tok';
+        return;
     }
-    const unwritten = lastUnwrittenEstimate >= 0 ? `未書込 ≈ ${lastUnwrittenEstimate} tok` : '';
-    const gen = !lastGen.at ? '前回生成: —' : (lastGen.included ? '前回生成: 記録あり ✓' : '前回生成: 記録なし');
-    const work = isWorking ? ' · 記憶を作成中…' : '';
-    const err = lastWriterError ? ` · ⚠️ ${lastWriterError}` : '';
-    const drop = lastDroppedNote ? ` · ⚠️ ${lastDroppedNote}` : '';
-    const phaseLabel = { undecided: '未選択', setup: '設定フェーズ', active: '本編', skipped: '通常開始' }[store.phase] || store.phase;
-    return `${phaseLabel} ／ ${tok}${unwritten ? ` ／ ${unwritten}` : ''} ／ キャラ ${names.length}（登場中 ${present}） ／ 書込済 msg ${store.writtenUpTo}・反映済 msg ${store.appliedUpTo} ／ ${gen}${work}${err}${drop}`;
+    ch.updated = Date.now();
+    saveStore();
+    toastr.success('保存しました', 'Living Cast');
 }
 
-function updateFloat() {
+function updateSettingFromInput(target, final) {
     const s = getSettings();
-    const store = getStore();
-
-    const el = document.getElementById('cm-float');
-    if (el) {
-        // Badge on the round button: number of characters on stage.
-        const badge = el.querySelector('.cm-fab-badge');
-        if (badge) {
-            const present = store ? presentNames(store).length : 0;
-            badge.textContent = String(present);
-            badge.hidden = present === 0;
-        }
-        // While the sub model is writing memories, the mask becomes a spinner.
-        const face = el.querySelector('.cm-fab-face');
-        const spinner = el.querySelector('.cm-fab-spinner');
-        if (face) face.hidden = isWorking;
-        if (spinner) spinner.hidden = !isWorking;
-        el.style.opacity = s.enabled ? '1' : '0.45';
+    const key = target.dataset.setting;
+    if (target.type === 'checkbox') {
+        s[key] = target.checked;
+    } else if (target.dataset.settingType === 'number') {
+        const parsed = Number(target.value);
+        if (Number.isFinite(parsed)) s[key] = parsed;
+        else if (final) target.value = s[key];
+    } else {
+        s[key] = target.value;
     }
-
-    // Location chip float: current place name only (no expansion).
-    const chip = document.getElementById('cm-loc-float');
-    if (chip) {
-        const locName = chip.querySelector('.cm-loc-name');
-        if (locName) locName.textContent = store?.currentLocation || '現在地未設定';
-        chip.style.opacity = s.enabled ? '1' : '0.45';
-    }
+    saveSettings();
 }
 
 function updateUI() {
-    try {
-        renderSetupBanner();
-        updateFloat();
-        if (cmSheetEl) renderSheet();
-        if (document.getElementById('cm-consult-panel')) renderConsult();
-        const panelStatus = document.getElementById('cm_status');
-        if (panelStatus) panelStatus.textContent = statusText();
-    } catch (e) { /* UI is best-effort */ }
-    applyGhostStyles();
-    refreshExtensionPrompt().catch(() => {});
+    updateLauncher();
+    renderSetupBanner();
+    if (lcPopupOpen) renderApp(false);
+    syncSettingsDrawer();
 }
 
-// ─── Settings panel actions ──────────────────────────────────────────────────
-
-function bindActions() {
-    $(document).on('click', '.cm-act-open', function () {
-        openSheet();
-    });
+function syncSettingsDrawer() {
+    const enabled = document.getElementById('lc_drawer_enabled');
+    if (enabled) enabled.checked = getSettings().enabled;
+    const diag = document.getElementById('lc_diag');
+    if (diag) reportDiag();
 }
 
-// ─── Settings panel ──────────────────────────────────────────────────────────
-
-function populateProfiles() {
-    const s = getSettings();
-    try {
-        const svc = SillyTavern.getContext().ConnectionManagerRequestService;
-        if (!svc || typeof svc.handleDropdown !== 'function') return;
-        const select = document.getElementById('cm_profile');
-        if (select) {
-            svc.handleDropdown(select);
-            if (s.profileId) select.value = s.profileId;
-        }
-        const consultSelect = document.getElementById('cm_consult_profile');
-        if (consultSelect) {
-            svc.handleDropdown(consultSelect, s.consultProfileId || '');
-            consultSelect.value = s.consultProfileId || '';
-        }
-    } catch (e) { warn('populateProfiles failed:', e); }
-}
-
-function syncSourcePanels() {
-    const s = getSettings();
-    const map = { profile: 'cm_profile_wrap', openai: 'cm_openai_wrap', ollama: 'cm_ollama_wrap' };
-    for (const [key, id] of Object.entries(map)) {
-        const el = document.getElementById(id);
-        if (el) el.style.display = (s.connectionSource === key) ? 'block' : 'none';
-    }
-    if (s.connectionSource === 'profile') populateProfiles();
-}
-
-function syncSettingsForm() {
-    const s = getSettings();
-    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
-    const chk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
-    chk('cm_enabled', s.enabled);
-    chk('cm_dynamic_prompts', s.dynamicPrompts);
-    set('cm_setup_mode', s.setupPromptMode);
-    chk('cm_ghost', s.ghostVisuals);
-    set('cm_injection', s.injectionMethod);
-    set('cm_tail', s.keepTailMessages);
-    set('cm_threshold', s.sceneThresholdTokens);
-    set('cm_turns', s.sceneTurnLimit);
-    set('cm_budget', s.memoryBudgetTokens);
-    set('cm_fold', s.foldCharThreshold);
-    set('cm_resp_len', s.summarizerResponseLength);
-    set('cm_source', s.connectionSource);
-    set('cm_oai_url', s.openaiUrl);
-    set('cm_oai_key', s.openaiKey);
-    set('cm_oai_model', s.openaiModel);
-    set('cm_ollama_url', s.ollamaUrl);
-    set('cm_ollama_model', s.ollamaModel);
-    set('cm_writer_sys', s.writerSystemPrompt);
-    set('cm_writer_user', s.writerUserPrompt);
-    set('cm_fold_user', s.foldUserPrompt);
-    set('cm_wfold_user', s.worldFoldUserPrompt);
-    syncSourcePanels();
-    populateProfiles();
-}
-
-function bindSettings() {
-    const num = (id, key) => {
-        $(document).on('input', `#${id}`, function () {
-            const v = parseInt($(this).val(), 10);
-            if (Number.isFinite(v) && v >= 0) { getSettings()[key] = v; saveSettings(); updateUI(); }
-        });
-    };
-    const txt = (id, key) => {
-        $(document).on('input', `#${id}`, function () {
-            getSettings()[key] = $(this).val();
-            saveSettings();
-        });
-    };
-    $(document).on('change', '#cm_enabled', function () {
-        getSettings().enabled = $(this).prop('checked');
-        saveSettings(); updateUI();
-    });
-    $(document).on('change', '#cm_dynamic_prompts', function () {
-        getSettings().dynamicPrompts = $(this).prop('checked');
-        lastRegisteredBlock = null;
-        saveSettings(); updateUI();
-    });
-    $(document).on('change', '#cm_setup_mode', function () {
-        getSettings().setupPromptMode = $(this).val();
-        saveSettings(); updateUI();
-    });
-    $(document).on('change', '#cm_ghost', function () {
-        getSettings().ghostVisuals = $(this).prop('checked');
-        saveSettings(); updateUI();
-    });
-    $(document).on('change', '#cm_injection', function () {
-        getSettings().injectionMethod = $(this).val();
-        lastRegisteredBlock = null; // force re-registration under the new mode
-        saveSettings(); updateUI();
-        toastr.info(`注入方式を「${$(this).val() === 'extension' ? '拡張プロンプトブロック' : 'インターセプター'}」に切り替えました`, 'Living Cast');
-    });
-    num('cm_tail', 'keepTailMessages');
-    num('cm_threshold', 'sceneThresholdTokens');
-    num('cm_turns', 'sceneTurnLimit');
-    num('cm_budget', 'memoryBudgetTokens');
-    num('cm_fold', 'foldCharThreshold');
-    num('cm_resp_len', 'summarizerResponseLength');
-    txt('cm_oai_url', 'openaiUrl');
-    txt('cm_oai_key', 'openaiKey');
-    txt('cm_oai_model', 'openaiModel');
-    txt('cm_ollama_url', 'ollamaUrl');
-    txt('cm_ollama_model', 'ollamaModel');
-    txt('cm_writer_sys', 'writerSystemPrompt');
-    txt('cm_writer_user', 'writerUserPrompt');
-    txt('cm_fold_user', 'foldUserPrompt');
-    txt('cm_wfold_user', 'worldFoldUserPrompt');
-    $(document).on('change', '#cm_source', function () {
-        getSettings().connectionSource = $(this).val();
+function bindSettingsDrawer() {
+    if (typeof jQuery === 'undefined') return;
+    $(document).off('click.lcDrawer', '#lc_drawer_open').on('click.lcDrawer', '#lc_drawer_open', () => openLivingCast());
+    $(document).off('change.lcDrawer', '#lc_drawer_enabled').on('change.lcDrawer', '#lc_drawer_enabled', function () {
+        getSettings().enabled = this.checked;
         saveSettings();
-        syncSourcePanels();
-    });
-    $(document).on('change', '#cm_profile', function () {
-        getSettings().profileId = $(this).val();
-        saveSettings();
-    });
-    $(document).on('change', '#cm_consult_profile', function () {
-        getSettings().consultProfileId = $(this).val();
-        saveSettings();
+        updateUI();
     });
 }
 
@@ -3853,27 +3286,25 @@ function initLivingCast() {
         } catch (e) {
             warn('settings template failed to load:', e);
         }
-        try { buildFabAndSheet(); } catch (e) { noteError('buildFabAndSheet', e); }
+        try { buildLauncherAndApp(); } catch (e) { noteError('buildLauncherAndApp', e); }
         try { buildWandMenuEntry(); } catch (e) { noteError('buildWandMenuEntry', e); }
-        // The quick bar above the send form was removed in v2.5.0; clean
-        // up an element left over from an older version in this session.
-        document.getElementById('cm-sendbtns')?.remove();
-        try { bindSettings(); } catch (e) { noteError('bindSettings', e); }
-        try { bindActions(); } catch (e) { noteError('bindActions', e); }
-        try { syncSettingsForm(); } catch (e) { noteError('syncSettingsForm', e); }
-        // Watchdog: recreate UI elements if ST's startup removes them.
-        let cmWatchTries = 0;
-        const cmWatch = setInterval(() => {
-            cmWatchTries++;
-            if (!document.getElementById("cm-float") || !document.getElementById("cm-loc-float")
-                || !document.getElementById("cm-consult-float") || !document.getElementById("cm-consult-panel")) {
-                try { buildFabAndSheet(); } catch (e) { noteError('watchdog/buildFabAndSheet', e); }
+        // Remove v0.1.0 fork-era UI if this session loaded it before updating.
+        for (const id of ['cm-float', 'cm-loc-float', 'cm-consult-float', 'cm-consult-panel', 'cm-setup-banner', 'cm-wand-entry', 'cm-sendbtns']) {
+            document.getElementById(id)?.remove();
+        }
+        try { bindSettingsDrawer(); } catch (e) { noteError('bindSettingsDrawer', e); }
+        try { syncSettingsDrawer(); } catch (e) { noteError('syncSettingsDrawer', e); }
+        let lcWatchTries = 0;
+        const lcWatch = setInterval(() => {
+            lcWatchTries++;
+            if (!document.getElementById('lc-launcher')) {
+                try { buildLauncherAndApp(); } catch (e) { noteError('watchdog/buildLauncherAndApp', e); }
             }
-            if (!document.getElementById('cm-wand-entry')) {
+            if (!document.getElementById('lc-wand-entry')) {
                 try { buildWandMenuEntry(); } catch (e) { /* menu may not exist yet */ }
             }
             reportDiag();
-            if (cmWatchTries >= 60) clearInterval(cmWatch);
+            if (lcWatchTries >= 60) clearInterval(lcWatch);
         }, 1000);
         reportDiag();
         const et = ctx.eventTypes;
@@ -3902,7 +3333,6 @@ if (typeof module !== 'undefined' && module.exports) {
         cleanModelText, assembleBlock, writeMemoriesForRange, advanceApplied,
         matchCharacterName, normalizeName, extractJsonCandidates, repairJsonStrings,
         rewindLastWrite, unwrapBodyText, renameCharacter, getLocation, locationNames, matchLocationName,
-        describeBlock,
         countTextsTotal, ghostTarget, ghostAllNow, refreshExtensionPrompt,
         getTokenCountSource: () => tokenCountSource,
         resetTokenCounterState: () => { tokenFailUntil = 0; tokenCountSource = 'server'; },

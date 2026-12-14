@@ -3,10 +3,18 @@
 Dynamic roleplay for SillyTavern: initial setup, relationship state,
 character agendas, living-world threads, and per-character memory.
 
-Living Cast is forked from Cast Memory v2.7.0. Cast Memory remains frozen in
-its own repository. Existing `cast_memory` chat data is migrated one-way into
+The memory engine evolved from Cast Memory v2.7.0, while the interface is
+built specifically for Living Cast. Cast Memory remains frozen in its own
+repository. Existing `cast_memory` chat data is migrated one-way into
 `living_cast` the first time a chat is opened; the legacy record is left
 untouched.
+
+## Dedicated UI
+
+One launcher opens a five-tab app: **セットアップ / キャラ / 記憶 / 世界 / 設定**.
+Setup confirmation, relationship sliders, subjective memories, living-world
+threads, locations, and settings all live there. There is no separate
+consultation window or location float.
 
 ## What it does
 
@@ -61,4 +69,4 @@ dynamic prompts are enabled.
 
 Per-chat data lives in `chatMetadata['living_cast']`. Turning the extension
 off or un-applying restores raw history. Setup conversation hiding can be
-undone from the Ops tab.
+undone from the Setup tab.

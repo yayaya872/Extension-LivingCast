@@ -20,3 +20,8 @@ Cast Memory v2.7.0 をフォークした新拡張。Cast Memory 本体は凍結�
 
 `cast_memory` があり `living_cast` が無いチャットでは、旧データを複製して移行する。
 旧データは消さない。同時有効化は二重注入になるため避ける。
+
+
+## v0.2.0 UI
+
+The fork-era sheet, location float, and consultation window were removed. Living Cast now has one launcher and a dedicated five-tab app for setup, characters/parameters, memory, living world, and settings.
