@@ -951,3 +951,7 @@
     .lc-scroll { padding: 10px 8px 14px; }
     .lc-hero, .lc-card { padding: 13px; border-radius: 8px; }
 }
+
+
+/* Hidden launcher states must win over component display rules. */
+#lc-launcher [hidden] { display: none !important; }

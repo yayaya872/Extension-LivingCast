@@ -73,6 +73,41 @@ lc.applyThreadUpdates(store, [{ title: '約束', heatDelta: 100, nextTrigger: '�
 assert.equal(store.threads.length, 1);
 assert.equal(store.threads[0].heat, 70);
 
+
+// Short/full name variants are one character, preferring the full name.
+const dupStore = lc.emptyStore();
+lc.applyBlock(dupStore, { kind: 'character', name: '恵美', profile: '隣人。挨拶程度で丁寧に距離を保つ。' }, 1);
+dupStore.characters['恵美'].state.stage = '隣人';
+dupStore.characters['恵美'].state.trust = 23;
+lc.applyBlock(dupStore, { kind: 'character', name: '佐山恵美', profile: '佐山恵美。35歳の隣人。' }, 2);
+assert.deepEqual(Object.keys(dupStore.characters), ['佐山恵美']);
+assert.equal(dupStore.characters['佐山恵美'].state.trust, 23);
+assert.ok(dupStore.characters['佐山恵美'].aliases.includes('恵美'));
+lc.applyBlock(dupStore, { kind: 'login', name: '恵美' }, 3);
+assert.deepEqual(Object.keys(dupStore.characters), ['佐山恵美']);
+assert.equal(dupStore.presence.at(-1).name, '佐山恵美');
+assert.equal(lc.matchCharacterName(dupStore, '恵美'), '佐山恵美');
+
+// Existing duplicates merge on load, keeping the more developed state.
+const legacyDup = lc.emptyStore();
+legacyDup.characters['恵美'] = { profile: '隣人', memories: [], longTerm: '', present: true, state: { ...lc.defaultCharacterState(), stage: '隣人', trust: 23 }, agenda: {}, boundaries: [], milestones: [] };
+legacyDup.characters['佐山恵美'] = { profile: '佐山恵美。35歳の隣人。', memories: [], longTerm: '', present: true, state: lc.defaultCharacterState(), agenda: {}, boundaries: [], milestones: [] };
+assert.equal(lc.mergeDuplicateCharacters(legacyDup), true);
+assert.deepEqual(Object.keys(legacyDup.characters), ['佐山恵美']);
+assert.equal(legacyDup.characters['佐山恵美'].state.trust, 23);
+
+// Same given name with two surnames is ambiguous and must not merge.
+const ambiguous = lc.emptyStore();
+for (const name of ['佐藤恵美', '鈴木恵美']) {
+    ambiguous.characters[name] = { profile: '', memories: [], longTerm: '', present: false, state: lc.defaultCharacterState(), agenda: {}, boundaries: [], milestones: [] };
+}
+assert.equal(lc.mergeDuplicateCharacters(ambiguous), false);
+assert.equal(Object.keys(ambiguous.characters).length, 2);
+
+// Spinner hidden state cannot be overridden by its display rule.
+const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'style.css'), 'utf8');
+assert.match(css, /#lc-launcher \[hidden\] \{ display: none !important; \}/);
+
 console.log('Living Cast logic tests passed');
 
 assert.equal(lc.inferInitialState('主人公の妻', lc.defaultCharacterState()).stage, '夫婦');

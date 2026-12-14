@@ -25,7 +25,7 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const SETUP_PHASE_ENABLED = true; // story-outline setup phase
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
@@ -245,6 +245,8 @@ function ensureCharacterShape(ch) {
     ch.agenda = agenda;
     if (!Array.isArray(ch.boundaries)) ch.boundaries = [];
     if (!Array.isArray(ch.milestones)) ch.milestones = [];
+    if (!Array.isArray(ch.aliases)) ch.aliases = [];
+    ch.aliases = [...new Set(ch.aliases.map(x => String(x || '').trim()).filter(Boolean))];
     return ch;
 }
 
@@ -677,6 +679,7 @@ function getStore() {
     }
     if (store.appliedUpTo > store.writtenUpTo) store.appliedUpTo = store.writtenUpTo;
     for (const ch of Object.values(store.characters)) ensureCharacterShape(ch);
+    mergeDuplicateCharacters(store);
     return store;
 }
 
@@ -693,11 +696,93 @@ function getCharacter(store, name) {
         store.characters[name] = {
             profile: '', memories: [], longTerm: '',
             state: defaultCharacterState(), agenda: defaultAgenda(),
-            boundaries: [], milestones: [],
+            boundaries: [], milestones: [], aliases: [],
             present: false, created: Date.now(), updated: Date.now(),
         };
     }
     return store.characters[name];
+}
+
+
+function isNameVariant(shortName, longName) {
+    const short = normalizeName(shortName);
+    const long = normalizeName(longName);
+    return short.length >= 2 && long.length > short.length && long.endsWith(short);
+}
+
+function canonicalCharacterName(store, name, profile = '') {
+    if (!store?.characters || !name) return null;
+    if (store.characters[name]) return name;
+    const normalized = normalizeName(name);
+    const names = characterNames(store);
+    for (const existing of names) {
+        const ch = store.characters[existing];
+        ensureCharacterShape(ch);
+        if (normalizeName(existing) === normalized) return existing;
+        if (ch.aliases.some(alias => normalizeName(alias) === normalized)) return existing;
+    }
+    const variants = names.filter(existing =>
+        isNameVariant(existing, name) || isNameVariant(name, existing)
+        || (profile && normalizeName(profile).includes(normalizeName(existing)) && isNameVariant(existing, name)));
+    if (variants.length === 1) return variants[0];
+    if (variants.length > 1) {
+        // Prefer an exact given-name suffix match with the longest record;
+        // ambiguous same-given-name families are not merged by guesswork.
+        const suffix = variants.filter(existing => isNameVariant(existing, name) || isNameVariant(name, existing));
+        if (suffix.length === 1) return suffix[0];
+    }
+    return null;
+}
+
+function resolveCharacter(store, name, options = {}) {
+    const rawName = String(name || '').trim();
+    if (!rawName) return null;
+    const existingName = canonicalCharacterName(store, rawName, options.profile || '');
+    if (!existingName) {
+        if (options.create === false) return null;
+        getCharacter(store, rawName);
+        return rawName;
+    }
+    if (existingName === rawName) return existingName;
+    const existing = store.characters[existingName];
+    ensureCharacterShape(existing);
+    if (!existing.aliases.includes(rawName)) existing.aliases.push(rawName);
+    // Prefer the full name as the canonical record: 恵美 -> 佐山恵美.
+    if (isNameVariant(existingName, rawName)) {
+        renameCharacter(store, existingName, rawName);
+        const merged = store.characters[rawName];
+        ensureCharacterShape(merged);
+        if (!merged.aliases.includes(existingName)) merged.aliases.push(existingName);
+        return rawName;
+    }
+    return existingName;
+}
+
+function mergeDuplicateCharacters(store) {
+    if (!store?.characters) return false;
+    let changed = false;
+    let guard = 0;
+    while (guard++ < 50) {
+        const names = characterNames(store);
+        let pair = null;
+        for (const shortName of names) {
+            const matches = names.filter(longName => longName !== shortName && isNameVariant(shortName, longName));
+            if (matches.length === 1) {
+                pair = [shortName, matches[0]];
+                break;
+            }
+        }
+        if (!pair) break;
+        const [shortName, longName] = pair;
+        renameCharacter(store, shortName, longName);
+        const merged = store.characters[longName];
+        if (merged) {
+            ensureCharacterShape(merged);
+            if (!merged.aliases.includes(shortName)) merged.aliases.push(shortName);
+        }
+        changed = true;
+    }
+    return changed;
 }
 
 function matchLocationName(store, key, allowContains = true) {
@@ -848,12 +933,15 @@ function renameCharacter(store, oldName, newName) {
     if (dst) {
         dst.memories = [...dst.memories, ...src.memories].sort((a, b) => (a.start - b.start) || (a.ts - b.ts));
         dst.longTerm = [dst.longTerm, src.longTerm].filter(Boolean).join('\n');
-        if (!dst.profile) dst.profile = src.profile;
+        if (!dst.profile || src.profile.length > dst.profile.length) dst.profile = src.profile;
         ensureCharacterShape(dst); ensureCharacterShape(src);
-        if ((!dst.state.stage || dst.state.stage === '初対面') && src.state.stage && src.state.stage !== '初対面') {
-            dst.state = src.state;
-            dst.agenda = src.agenda;
+        const development = (ch) => STATE_AXES.reduce((sum, axis) => sum + (axis === 'wariness' ? 0 : ch.state[axis]), 0)
+            + ch.memories.length * 20 + (ch.state.stage && ch.state.stage !== '初対面' ? 30 : 0);
+        if (development(src) > development(dst)) dst.state = src.state;
+        for (const key of Object.keys(defaultAgenda())) {
+            if (!dst.agenda[key] && src.agenda[key]) dst.agenda[key] = src.agenda[key];
         }
+        dst.aliases = [...new Set([...dst.aliases, ...src.aliases, oldName])].filter(x => x !== newName);
         dst.boundaries = [...new Set([...dst.boundaries, ...src.boundaries])];
         dst.milestones = [...new Set([...dst.milestones, ...src.milestones])];
         dst.present = dst.present || src.present;
@@ -874,27 +962,30 @@ function applyBlock(store, block, index) {
     switch (block.kind) {
         case 'login': {
             if (!block.name) return false;
-            const ch = getCharacter(store, block.name);
+            const canonical = resolveCharacter(store, block.name);
+            const ch = getCharacter(store, canonical);
             if (!ch.present) {
                 ch.present = true;
                 ch.updated = Date.now();
             }
-            store.presence.push({ index, name: block.name, action: 'login' });
+            store.presence.push({ index, name: canonical, action: 'login' });
             return true;
         }
         case 'logout': {
             if (!block.name) return false;
-            const ch = getCharacter(store, block.name);
+            const canonical = resolveCharacter(store, block.name);
+            const ch = getCharacter(store, canonical);
             if (ch.present) {
                 ch.present = false;
                 ch.updated = Date.now();
             }
-            store.presence.push({ index, name: block.name, action: 'logout' });
+            store.presence.push({ index, name: canonical, action: 'logout' });
             return true;
         }
         case 'character': {
             if (!block.name) return false;
-            const ch = getCharacter(store, block.name);
+            const canonical = resolveCharacter(store, block.name, { profile: block.profile || '' });
+            const ch = getCharacter(store, canonical);
             ch.profile = block.profile || ch.profile;
             ensureCharacterShape(ch);
             ch.state = inferInitialState(ch.profile, ch.state);
@@ -902,13 +993,14 @@ function applyBlock(store, block, index) {
             // Being introduced means being on stage.
             if (!ch.present) {
                 ch.present = true;
-                store.presence.push({ index, name: block.name, action: 'login' });
+                store.presence.push({ index, name: canonical, action: 'login' });
             }
             return true;
         }
         case 'rename': {
             if (!block.name || !block.newName) return false;
-            return renameCharacter(store, block.name, block.newName);
+            const canonical = canonicalCharacterName(store, block.name) || block.name;
+            return renameCharacter(store, canonical, block.newName);
         }
         case 'location': {
             if (!block.name) return false;
@@ -935,7 +1027,8 @@ function applyBlock(store, block, index) {
         case 'boundary':
         case 'milestone': {
             if (!block.name || !block.text) return false;
-            const ch = getCharacter(store, block.name);
+            const canonical = resolveCharacter(store, block.name);
+            const ch = getCharacter(store, canonical);
             ensureCharacterShape(ch);
             const list = block.kind === 'boundary' ? ch.boundaries : ch.milestones;
             if (!list.includes(block.text)) list.push(block.text);
@@ -994,7 +1087,8 @@ function normalizeName(s) {
 
 function matchCharacterName(store, key) {
     if (!key || !store || !store.characters) return null;
-    if (store.characters[key]) return key;
+    const canonical = canonicalCharacterName(store, key);
+    if (canonical) return canonical;
     const nk = normalizeName(key);
     if (!nk) return null;
     const names = characterNames(store);
@@ -1879,7 +1973,7 @@ Maintain the stage with small HTML-comment blocks inside each reply. Emit a bloc
 - Real name revealed for a placeholder character: <!-- livingcast: rename Old Name -> New Name -->
 - A lasting boundary is explicitly established: <!-- livingcast: boundary Name | boundary text -->
 - A relationship milestone is established: <!-- livingcast: milestone Name | milestone text -->
-Use exact registered names. A day change, time skip, or move ends the scene: in the first reply of the new scene, log out everyone absent and log in everyone newly present. Do not narrate or mention these blocks.`);
+Use exact registered names. A short name and full name for the same person are one character: if the roster has 恵美 and the full name 佐山恵美 becomes known, use 佐山恵美 thereafter and never register them separately. A day change, time skip, or move ends the scene: in the first reply of the new scene, log out everyone absent and log in everyone newly present. Do not narrate or mention these blocks.`);
 
     if (!store.worldSetting) {
         parts.push(`[World registration]
@@ -1891,7 +1985,7 @@ livingcast world end -->`);
 
     if (names.length === 0 || present.length === 0) {
         parts.push(`[Character registration]
-When a named character first actually appears and participates, emit their profile before their first lines. This also logs them in. Write the profile in Japanese markdown with: full name and called name, age and position, appearance, personality, speech, life and background, relationship to {{user}}, current goal, what they protect, boundary or inner conflict, and secret/problem. The Name line contains only the name normally used in chat.
+When a named character first actually appears and participates, emit their profile before their first lines. This also logs them in. Write the profile in Japanese markdown with: full name and called name, age and position, appearance, personality, speech, life and background, relationship to {{user}}, current goal, what they protect, boundary or inner conflict, and secret/problem. The Name line contains the full name when known; otherwise only the name normally used in chat. Never create a second profile for a short/full-name variant of a registered character.
 <!-- livingcast character start
 Name: Character Name
 ...profile...
@@ -1899,7 +1993,7 @@ livingcast character end -->
 Never recreate a profile for a registered character. If a lasting change is revealed, emit the full updated profile again.`);
     } else {
         parts.push(`[Character registration — compact]
-If a genuinely new named character first participates, emit a profile block before their first lines: <!-- livingcast character start / Name: called name / Japanese profile covering age, position, appearance, personality, speech, life, relationship to {{user}}, goal, protected thing, boundary/conflict, secret/problem / livingcast character end -->. Never recreate a registered character.`);
+If a genuinely new named character first participates, emit a profile block before their first lines: <!-- livingcast character start / Name: full name when known, otherwise called name / Japanese profile covering age, position, appearance, personality, speech, life, relationship to {{user}}, goal, protected thing, boundary/conflict, secret/problem / livingcast character end -->. Never recreate a registered character.`);
     }
 
     if (locNames.length === 0) {
@@ -2509,7 +2603,8 @@ function applySetupDraft() {
         getLocation(store, store.currentLocation);
     }
     for (const item of draft.characters || []) {
-        const ch = getCharacter(store, item.name);
+        const canonical = resolveCharacter(store, item.name, { profile: item.profile || '' });
+        const ch = getCharacter(store, canonical);
         ch.profile = item.profile || ch.profile;
         ch.present = !!item.present;
         ch.state = item.state;
@@ -2518,7 +2613,7 @@ function applySetupDraft() {
         ch.milestones = item.milestones || [];
         ensureCharacterShape(ch);
         ch.updated = Date.now();
-        if (ch.present) store.presence.push({ index: end, name: item.name, action: 'login' });
+        if (ch.present) store.presence.push({ index: end, name: canonical, action: 'login' });
     }
     store.threads = (draft.threads || []).map(sanitizeThread).filter(Boolean);
     store.story = sanitizeStory(draft.story || emptyStory());
@@ -3637,8 +3732,7 @@ async function onAppClick(e) {
         case 'char-add': {
             const name = value('#lc-new-char');
             if (!name) { toastr.warning('名前を入力してください', 'Living Cast'); break; }
-            getCharacter(store, name);
-            lcSelectedChar = name;
+            lcSelectedChar = resolveCharacter(store, name);
             saveStore();
             renderApp(true);
             break;
@@ -4039,7 +4133,7 @@ if (typeof module !== 'undefined' && module.exports) {
         resetTokenCounterState: () => { tokenFailUntil = 0; tokenCountSource = 'server'; },
         getStore, getSettings, markAppliedMessages, maybeWriteScene, processNewBlocks, writeMemoriesForRange, SETUP_PHASE_ENABLED, emptyStory, sanitizeStory, currentChapter, applyStoryUpdate, storyJudgeText, parseSetupDraft,
         buildDynamicPrompt, buildSetupPrompt, parseSetupDraft, sanitizeSetupDraft, applySetupDraft, extractSetupDraft, startSetup, skipSetup, hasOpenChat, peekStore, isFreshSetupCandidate, renderSetupBanner,
-        applyStateDelta, applyAgendaUpdate, applyThreadUpdates,
+        applyStateDelta, applyAgendaUpdate, applyThreadUpdates, canonicalCharacterName, resolveCharacter, mergeDuplicateCharacters,
         relationshipBand, relationshipStateText, ensureCharacterShape, defaultCharacterState, inferInitialState,
         getLastInjected: () => lastInjected,
     };
