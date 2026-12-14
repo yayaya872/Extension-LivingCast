@@ -25,8 +25,8 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.2.2';
-const SETUP_PHASE_ENABLED = false; // parked for now: conventional character creation is the test path
+const VERSION = '0.3.0';
+const SETUP_PHASE_ENABLED = true; // story-outline setup phase
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
 function warn(...args) { console.warn(LOG_PREFIX, ...args); }
@@ -109,8 +109,12 @@ const defaultSettings = Object.freeze({
 {{current_state}}
 </current_relationship_state>
 
+<story_outline_state>
+{{story_state}}
+</story_outline_state>
+
 Write the memory records for this scene as JSON with exactly this shape:
-{"world": "...", "memories": {"<participant name>": "...", ...}, "states": {"<participant name>": {"familiarity": 0, "trust": 0, "affection": 0, "desire": 0, "wariness": 0, "intimacy": 0, "stage": "...", "stance": "...", "boundary": "...", "evidence": "..."}}, "agendas": {"<participant name>": {"want": "...", "protect": "...", "nextMove": "...", "problem": "..."}}, "threads": [{"title": "...", "owner": "...", "detail": "...", "heatDelta": 0, "nextTrigger": "...", "status": "active"}]}
+{"world": "...", "memories": {"<participant name>": "...", ...}, "states": {"<participant name>": {"familiarity": 0, "trust": 0, "affection": 0, "desire": 0, "wariness": 0, "intimacy": 0, "stage": "...", "stance": "...", "boundary": "...", "evidence": "..."}}, "agendas": {"<participant name>": {"want": "...", "protect": "...", "nextMove": "...", "problem": "..."}}, "threads": [{"title": "...", "owner": "...", "detail": "...", "heatDelta": 0, "nextTrigger": "...", "status": "active"}], "story": {"flags": [{"label": "...", "value": "...", "detail": "...", "status": "active"}], "branchConditions": [{"label": "...", "status": "pending|met|missed"}], "chapter": {"advance": false, "status": "stay|complete|derailed", "branchTaken": "...", "result": "...", "nextChapterTitle": "...", "reviseRemaining": []}, "endings": [{"title": "...", "status": "possible|locked|reached|closed"}]}}
 
 Rules:
 - "world": objective, shared facts only — what happened, where, when; decisions and promises anyone present could know; changes to places, items or ongoing situations; unresolved threads. Short markdown lines, no dialogue quotes. If nothing world-level changed, use "".
@@ -118,7 +122,8 @@ Rules:
 - Keep every entry tight: only what would change how that character acts later. No atmosphere, no prose retelling.
 - "states": relationship DELTAS for participants only, based on evidence in this scene. Each numeric delta is normally between -10 and +8. Familiarity rises with shared time; trust and affection require earned events, not compliments alone; desire can rise while wariness also rises. A first meeting must not jump to lover-level intimacy. Respectful restraint after a refusal can raise trust; pushing after a refusal raises wariness and lowers trust. "stage" is the current relationship stage in Japanese, "stance" is how they now regard the player, "boundary" is the physical / emotional distance they currently accept, and "evidence" is the concrete reason for the change. Omit a participant from "states" when nothing changed.
 - "agendas": update only when the scene changed what a participant wants, protects, plans to do next, or is troubled by. Keep each field to one short Japanese line. The nextMove must be something the character can initiate themselves.
-- "threads": update or create only causal living-world threads: suspicion, promises, deadlines, third parties acting off-screen, rumors, risks. heatDelta is -20..+20. Do not invent random incidents. Mark a thread "resolved" only when this scene actually resolved it. Use [] when nothing changed.`,
+- "threads": update or create only causal living-world threads: suspicion, promises, deadlines, third parties acting off-screen, rumors, risks. heatDelta is -20..+20. Do not invent random incidents. Mark a thread "resolved" only when this scene actually resolved it. Use [] when nothing changed.
+- "story": judge the current chapter from evidence in this scene, not from affection numbers alone. Update flags and branchConditions when choices, boundaries, promises, secrets, evidence, deadlines, relationship state, or threads changed them. Set chapter.advance=true only when the chapter goal or turning point has actually resolved and a branch was taken; ordinary progress stays in the chapter. If the player derailed the outline, use status "derailed" and provide reviseRemaining as replacement upcoming chapters (title, goal, conflict, turningPoint, branchConditions, nextCandidates, holdback). Update ending status only when its condition materially changed. Omit story or use empty arrays when there is no outline or nothing changed.`,
     foldSystemPrompt:
         'You condense long-term memory records. Output only the condensed memory text — no preamble, no commentary.',
     foldUserPrompt:
@@ -173,13 +178,14 @@ function saveSettings() {
 function emptyStore() {
     return {
         version: 2,
-        phase: 'skipped', // setup phase is parked; conventional play starts immediately
+        phase: 'undecided', // 'undecided' | 'setup' | 'active' | 'skipped'
         setupStartedAt: 0,
         setupRange: null, // {start, end} chat indexes covered by setup
         setupHiddenRange: null,
         setupDraft: null,
         openingScene: '',
         threads: [],
+        story: emptyStory(),
         characters: {},
         worldSetting: '',
         worldEntries: [],
@@ -256,6 +262,232 @@ function sanitizeThread(raw) {
         status: raw.status === 'resolved' ? 'resolved' : 'active',
         lastAdvanced: Number(raw.lastAdvanced) || Date.now(),
     };
+}
+
+
+function emptyStory() {
+    return {
+        title: '', premise: '', theme: '',
+        chapters: [], currentChapterId: '',
+        endings: [], flags: [], branchHistory: [],
+        status: 'active',
+    };
+}
+
+function sanitizeBranchCondition(raw) {
+    if (!raw || typeof raw !== 'object') {
+        const label = String(raw || '').trim();
+        return label ? { id: newId(), label, condition: '', status: 'pending' } : null;
+    }
+    const label = String(raw.label || raw.title || raw.condition || '').trim();
+    if (!label) return null;
+    return {
+        id: String(raw.id || newId()),
+        label,
+        condition: String(raw.condition || '').trim(),
+        status: ['pending', 'met', 'missed'].includes(raw.status) ? raw.status : 'pending',
+    };
+}
+
+function sanitizeChapter(raw, index = 0) {
+    if (!raw || typeof raw !== 'object') return null;
+    const title = String(raw.title || '').trim() || `第${index + 1}章`;
+    return {
+        id: String(raw.id || newId()),
+        title,
+        goal: String(raw.goal || '').trim(),
+        conflict: String(raw.conflict || '').trim(),
+        turningPoint: String(raw.turningPoint || raw.turning_point || '').trim(),
+        branchConditions: (Array.isArray(raw.branchConditions) ? raw.branchConditions : [])
+            .map(sanitizeBranchCondition).filter(Boolean).slice(0, 8),
+        nextCandidates: sanitizeStringArray(raw.nextCandidates, 6),
+        holdback: String(raw.holdback || '').trim(),
+        status: ['upcoming', 'current', 'completed', 'skipped'].includes(raw.status) ? raw.status : 'upcoming',
+        branchTaken: String(raw.branchTaken || '').trim(),
+        result: String(raw.result || '').trim(),
+    };
+}
+
+function sanitizeEnding(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const title = String(raw.title || raw.name || '').trim();
+    if (!title) return null;
+    return {
+        id: String(raw.id || newId()),
+        title,
+        condition: String(raw.condition || '').trim(),
+        requirements: String(raw.requirements || '').trim(),
+        avoid: !!raw.avoid,
+        epilogue: String(raw.epilogue || '').trim(),
+        status: ['possible', 'locked', 'reached', 'closed'].includes(raw.status) ? raw.status : 'possible',
+    };
+}
+
+function sanitizeStoryFlag(raw) {
+    if (!raw || typeof raw !== 'object') {
+        const label = String(raw || '').trim();
+        return label ? { id: newId(), label, value: '', detail: '', status: 'active', updated: Date.now() } : null;
+    }
+    const label = String(raw.label || raw.title || raw.name || '').trim();
+    if (!label) return null;
+    return {
+        id: String(raw.id || newId()),
+        label,
+        value: String(raw.value ?? '').trim(),
+        detail: String(raw.detail || '').trim(),
+        status: raw.status === 'resolved' ? 'resolved' : 'active',
+        updated: Number(raw.updated) || Date.now(),
+    };
+}
+
+function sanitizeStory(raw) {
+    const story = { ...emptyStory(), ...(raw && typeof raw === 'object' ? raw : {}) };
+    story.title = String(story.title || '').trim();
+    story.premise = String(story.premise || '').trim();
+    story.theme = String(story.theme || '').trim();
+    story.chapters = (Array.isArray(story.chapters) ? story.chapters : [])
+        .map((ch, i) => sanitizeChapter(ch, i)).filter(Boolean).slice(0, 12);
+    story.endings = (Array.isArray(story.endings) ? story.endings : [])
+        .map(sanitizeEnding).filter(Boolean).slice(0, 8);
+    story.flags = (Array.isArray(story.flags) ? story.flags : [])
+        .map(sanitizeStoryFlag).filter(Boolean).slice(0, 30);
+    story.branchHistory = (Array.isArray(story.branchHistory) ? story.branchHistory : [])
+        .filter(x => x && typeof x === 'object')
+        .map(x => ({
+            chapterId: String(x.chapterId || ''),
+            chapterTitle: String(x.chapterTitle || ''),
+            branch: String(x.branch || ''),
+            result: String(x.result || ''),
+            ts: Number(x.ts) || Date.now(),
+        })).slice(-30);
+    story.status = story.status === 'completed' ? 'completed' : 'active';
+    let current = story.chapters.find(ch => ch.id === story.currentChapterId && ch.status === 'current')
+        || story.chapters.find(ch => ch.status === 'current');
+    if (!current && story.status !== 'completed') {
+        current = story.chapters.find(ch => ch.status === 'upcoming') || null;
+        if (current) current.status = 'current';
+    }
+    for (const ch of story.chapters) {
+        if (current && ch.id !== current.id && ch.status === 'current') ch.status = 'upcoming';
+    }
+    story.currentChapterId = current ? current.id : '';
+    return story;
+}
+
+function ensureStoryShape(store) {
+    if (!store) return emptyStory();
+    store.story = sanitizeStory(store.story);
+    return store.story;
+}
+
+function currentChapter(store) {
+    const story = ensureStoryShape(store);
+    return story.chapters.find(ch => ch.id === story.currentChapterId) || null;
+}
+
+function storyProgressText(store) {
+    const story = ensureStoryShape(store);
+    if (!story.chapters.length) return '章立てなし';
+    const done = story.chapters.filter(ch => ch.status === 'completed').length;
+    const current = currentChapter(store);
+    return current ? `${current.title}（${done + 1}/${story.chapters.length}）` : `完了（${done}/${story.chapters.length}）`;
+}
+
+function applyStoryUpdate(store, update) {
+    if (!store || !update || typeof update !== 'object') return false;
+    const story = ensureStoryShape(store);
+    if (!story.chapters.length && !story.endings.length) return false;
+    let changed = false;
+
+    for (const rawFlag of (Array.isArray(update.flags) ? update.flags : [])) {
+        const incoming = sanitizeStoryFlag(rawFlag);
+        if (!incoming) continue;
+        const existing = story.flags.find(f => f.id === incoming.id || f.label === incoming.label);
+        if (existing) {
+            existing.value = incoming.value || existing.value;
+            existing.detail = incoming.detail || existing.detail;
+            existing.status = incoming.status;
+            existing.updated = Date.now();
+        } else {
+            story.flags.push(incoming);
+        }
+        changed = true;
+    }
+
+    const chapter = story.chapters.find(ch => ch.id === story.currentChapterId) || null;
+    const conditionUpdates = Array.isArray(update.branchConditions) ? update.branchConditions : [];
+    if (chapter) {
+        for (const raw of conditionUpdates) {
+            if (!raw || typeof raw !== 'object') continue;
+            const target = chapter.branchConditions.find(c =>
+                (raw.id && c.id === raw.id) || (raw.label && c.label === raw.label));
+            if (target && ['pending', 'met', 'missed'].includes(raw.status)) {
+                target.status = raw.status;
+                changed = true;
+            }
+        }
+    }
+
+    for (const rawEnding of (Array.isArray(update.endings) ? update.endings : [])) {
+        if (!rawEnding || typeof rawEnding !== 'object') continue;
+        const ending = story.endings.find(e =>
+            (rawEnding.id && e.id === rawEnding.id) || (rawEnding.title && e.title === rawEnding.title));
+        if (ending && ['possible', 'locked', 'reached', 'closed'].includes(rawEnding.status)) {
+            ending.status = rawEnding.status;
+            changed = true;
+            if (ending.status === 'reached') story.status = 'completed';
+        }
+    }
+
+    const chapterUpdate = (update.chapter && typeof update.chapter === 'object') ? update.chapter : {};
+    const shouldAdvance = chapter && (chapterUpdate.advance === true
+        || chapterUpdate.status === 'complete' || chapterUpdate.status === 'completed'
+        || chapterUpdate.status === 'derailed');
+    if (shouldAdvance) {
+        chapter.status = 'completed';
+        chapter.branchTaken = String(chapterUpdate.branchTaken || chapterUpdate.branch || '').trim() || chapter.branchTaken;
+        chapter.result = String(chapterUpdate.result || '').trim() || chapter.result;
+        story.branchHistory.push({
+            chapterId: chapter.id,
+            chapterTitle: chapter.title,
+            branch: chapter.branchTaken,
+            result: chapter.result,
+            ts: Date.now(),
+        });
+        changed = true;
+
+        if (Array.isArray(chapterUpdate.reviseRemaining) && chapterUpdate.reviseRemaining.length) {
+            const kept = story.chapters.filter(ch => ch.status === 'completed' || ch.status === 'skipped');
+            const revised = chapterUpdate.reviseRemaining
+                .map((ch, i) => sanitizeChapter({ ...ch, status: 'upcoming' }, kept.length + i))
+                .filter(Boolean).slice(0, 10);
+            if (revised.length) story.chapters = [...kept, ...revised];
+        }
+
+        let next = null;
+        if (story.status !== 'completed') {
+            next = story.chapters.find(ch => ch.status === 'upcoming'
+                && ((chapterUpdate.nextChapterId && ch.id === chapterUpdate.nextChapterId)
+                    || (chapterUpdate.nextChapterTitle && ch.title === chapterUpdate.nextChapterTitle)))
+                || story.chapters.find(ch => ch.status === 'upcoming'
+                    && chapter.nextCandidates.includes(ch.title))
+                || story.chapters.find(ch => ch.status === 'upcoming')
+                || null;
+        }
+        if (next) {
+            next.status = 'current';
+            story.currentChapterId = next.id;
+        } else {
+            story.currentChapterId = '';
+            if (!story.chapters.some(ch => ch.status === 'upcoming')) story.status = 'completed';
+        }
+    } else if (chapter && typeof chapterUpdate.result === 'string' && chapterUpdate.result.trim()) {
+        chapter.result = chapterUpdate.result.trim();
+        changed = true;
+    }
+
+    if (changed) store.story = sanitizeStory(story);
+    return changed;
 }
 
 function inferInitialState(profile, currentState) {
@@ -412,18 +644,7 @@ function getStore() {
     if (!store.setupHiddenRange || typeof store.setupHiddenRange !== 'object') store.setupHiddenRange = null;
     if (!store.setupDraft || typeof store.setupDraft !== 'object') store.setupDraft = null;
     if (typeof store.openingScene !== 'string') store.openingScene = '';
-    if (!SETUP_PHASE_ENABLED && (store.phase === 'setup' || store.phase === 'undecided')) {
-        store.phase = 'skipped';
-        store.setupDraft = null;
-        if (store.setupHiddenRange) {
-            const IGNORE = ignoreSymbol();
-            const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
-            for (let i = store.setupHiddenRange.start; i <= store.setupHiddenRange.end && i < chat.length; i++) {
-                if (chat[i]?.extra) delete chat[i].extra[IGNORE];
-            }
-            store.setupHiddenRange = null;
-        }
-    }
+    ensureStoryShape(store);
     if (!Array.isArray(store.threads)) store.threads = [];
     store.threads = store.threads.map(sanitizeThread).filter(Boolean);
     for (const loc of Object.values(store.locations)) {
@@ -906,7 +1127,7 @@ function extractText(res) {
     return res.content || res.text || res?.choices?.[0]?.message?.content || '';
 }
 
-async function callSubModelOnce(systemPrompt, userPrompt) {
+async function callSubModelOnce(systemPrompt, userPrompt, maxTokens) {
     const s = getSettings();
     const ctx = SillyTavern.getContext();
 
@@ -938,7 +1159,7 @@ async function callSubModelOnce(systemPrompt, userPrompt) {
                         { role: 'system', content: systemPrompt },
                         { role: 'user', content: userPrompt },
                     ],
-                    max_tokens: s.summarizerResponseLength || undefined,
+                    max_tokens: maxTokens || s.summarizerResponseLength || undefined,
                     stream: false,
                 }),
             });
@@ -970,7 +1191,7 @@ async function callSubModelOnce(systemPrompt, userPrompt) {
             const res = await ctx.generateRaw({
                 prompt: userPrompt,
                 systemPrompt: systemPrompt,
-                responseLength: s.summarizerResponseLength || undefined,
+                responseLength: maxTokens || s.summarizerResponseLength || undefined,
             });
             return extractText(res);
         }
@@ -986,10 +1207,10 @@ function cleanModelText(raw) {
     return t.trim();
 }
 
-async function callSubModel(systemPrompt, userPrompt) {
+async function callSubModel(systemPrompt, userPrompt, maxTokens) {
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
-            const raw = await callSubModelOnce(systemPrompt, userPrompt);
+            const raw = await callSubModelOnce(systemPrompt, userPrompt, maxTokens);
             const text = cleanModelText(raw);
             if (text) { lastWriterError = ''; return text; }
             lastWriterError = 'サブモデルが空の応答を返しました';
@@ -1074,8 +1295,9 @@ function parseWriterOutput(raw) {
                 const states = (obj.states && typeof obj.states === 'object' && !Array.isArray(obj.states)) ? obj.states : {};
                 const agendas = (obj.agendas && typeof obj.agendas === 'object' && !Array.isArray(obj.agendas)) ? obj.agendas : {};
                 const threads = Array.isArray(obj.threads) ? obj.threads : [];
-                if (!world && Object.keys(memories).length === 0 && Object.keys(states).length === 0 && threads.length === 0) continue;
-                return { world, memories, states, agendas, threads };
+                const story = (obj.story && typeof obj.story === 'object' && !Array.isArray(obj.story)) ? obj.story : null;
+                if (!world && Object.keys(memories).length === 0 && Object.keys(states).length === 0 && threads.length === 0 && !story) continue;
+                return { world, memories, states, agendas, threads, story };
             } catch { /* try the next candidate / variant */ }
         }
     }
@@ -1145,6 +1367,36 @@ let isWorking = false;
  * passage; when still nobody, the scene goes to world memory only, so
  * nothing is ever lost. Advances writtenUpTo on success.
  */
+function storyJudgeText(store) {
+    const story = ensureStoryShape(store);
+    if (!story.chapters.length && !story.endings.length) return '(no story outline)';
+    const chapter = currentChapter(store);
+    const lines = [];
+    if (story.title) lines.push(`Story: ${story.title}`);
+    if (story.premise) lines.push(`Premise: ${story.premise}`);
+    if (story.theme) lines.push(`Theme: ${story.theme}`);
+    if (chapter) {
+        lines.push(`Current chapter: ${chapter.title}`);
+        if (chapter.goal) lines.push(`Goal: ${chapter.goal}`);
+        if (chapter.conflict) lines.push(`Conflict: ${chapter.conflict}`);
+        if (chapter.turningPoint) lines.push(`Turning point: ${chapter.turningPoint}`);
+        if (chapter.holdback) lines.push(`Holdback: ${chapter.holdback}`);
+        if (chapter.branchConditions.length) {
+            lines.push('Branch conditions: ' + chapter.branchConditions.map(c => `${c.label} [${c.status}]${c.condition ? ` (${c.condition})` : ''}`).join(' | '));
+        }
+        if (chapter.nextCandidates.length) lines.push(`Next candidates: ${chapter.nextCandidates.join(' | ')}`);
+    }
+    const upcoming = story.chapters.filter(ch => ch.status === 'upcoming').map(ch => ch.title);
+    if (upcoming.length) lines.push(`Upcoming chapters: ${upcoming.join(' | ')}`);
+    if (story.flags.length) {
+        lines.push('Flags: ' + story.flags.map(f => `${f.label}=${f.value || f.status}${f.detail ? ` (${f.detail})` : ''}`).join(' | '));
+    }
+    if (story.endings.length) {
+        lines.push('Endings: ' + story.endings.map(e => `${e.title} [${e.status}] condition=${e.condition} requirements=${e.requirements}`).join(' | '));
+    }
+    return lines.join('\n');
+}
+
 function currentStateText(store, participants) {
     const lines = [];
     for (const name of participants || []) {
@@ -1177,12 +1429,16 @@ async function writeMemoriesForRange(start, end) {
         participants = characterNames(store).filter(n => passage.includes(n));
     }
 
-    const userPrompt = s.writerUserPrompt
+    let userPrompt = s.writerUserPrompt
         .replaceAll('{{player_name}}', playerName())
         .replaceAll('{{participants}}', participants.length ? participants.join(', ') : '(no named participants — write world memory only, with an empty memories object)')
         .replaceAll('{{world_so_far}}', worldSoFarText(store) || '(none yet)')
         .replaceAll('{{current_state}}', currentStateText(store, participants))
+        .replaceAll('{{story_state}}', storyJudgeText(store))
         .replaceAll('{{story_txt}}', passage);
+    if (!s.writerUserPrompt.includes('{{story_state}}') && ensureStoryShape(store).chapters.length) {
+        userPrompt += `\n\n<story_outline_state>\n${storyJudgeText(store)}\n</story_outline_state>\nAlso include a "story" object in the JSON: {"flags":[{"label":"...","value":"...","detail":"...","status":"active"}],"branchConditions":[{"label":"...","status":"pending|met|missed"}],"chapter":{"advance":false,"status":"stay|complete|derailed","branchTaken":"...","result":"...","nextChapterTitle":"...","reviseRemaining":[]},"endings":[{"title":"...","status":"possible|locked|reached|closed"}]}. Advance the chapter only when its goal or turning point actually resolved in this scene. If derailed, provide replacement upcoming chapters in reviseRemaining.`;
+    }
 
     const raw = await callSubModel(s.writerSystemPrompt, userPrompt);
     if (!raw) return false;
@@ -1210,6 +1466,7 @@ async function writeMemoriesForRange(start, end) {
             if (matched && participants.includes(matched)) applyAgendaUpdate(store.characters[matched], agenda);
         }
         applyThreadUpdates(store, parsed.threads || []);
+        applyStoryUpdate(store, parsed.story);
         if (dropped.length) {
             lastDroppedNote = `名前が一致せず割り当てられなかった記憶: ${dropped.join(', ')}`;
             warn(lastDroppedNote);
@@ -1574,8 +1831,12 @@ function buildSetupPrompt() {
 - 各キャラには、年齢・立場、外見、性格、話し方、生活、主人公との初期関係、目的、守りたいもの、秘密または抱えた問題を持たせる。
 - 初期関係は具体的にする。初対面なら好意・信頼・身体的距離は低く、急な接近への警戒を自然に持たせる。恋人・夫婦・仕事上の前提など、設定上すでに進んでいる関係はその前提に合わせる。
 - 最初から動いている問題、疑い、約束、期限、第三者の動きを1〜3本用意する。事件は因果から生まれる形にする。
+- 物語の骨格として5〜8章の章立てを作る。各章には章題、目的、中心の葛藤、転換点、分岐条件、次章候補、早すぎる解決を防ぐ条件を持たせる。
+- 結末候補を3〜5本作る。各結末には到達条件、必要な関係状態やフラグ、避けたい結末かどうか、エピローグの方向を持たせる。
+- 章立ては台本ではなく羅針盤にする。会話や選択の過程は固定せず、拒否・失敗・想定外も別ルートとして前進できる分岐にする。
+- 分岐は好感度の数値だけで決めず、選択、信頼、警戒、境界、約束、秘密、証拠、期限、進行中の糸を材料にする。
 - 開始場面を1つ提案する。主人公が自然に動き出せて、主要キャラの自主性が見える場面にする。
-- 提案は読みやすい日本語で、世界／主人公／キャラ／場所／進行中の糸／開始場面に分ける。
+- 提案は読みやすい日本語で、世界／主人公／キャラ／場所／章立て／各章の分岐／結末候補／進行中の糸／開始場面に分ける。
 - 登録用ブロックやJSONは出さない。確定登録は拡張の「この設定で開始」ボタンが行う。
 - ユーザーが修正を出したら、変更点だけでなく、影響を受ける関係・場所・開始場面も整合させる。`;
 }
@@ -1642,6 +1903,12 @@ For "here", copy the place name exactly from the Locations list. Only when the s
 - Characters have their own wants, protected things, problems, and next moves. When the scene allows, let them initiate, invite, probe, refuse, leave, contact someone, or solve part of a problem themselves instead of only reacting or handing the problem back. Do not force an agenda beat into every reply.
 - Do not end every reply by asking {{user}} to choose between two actions. End in dialogue or action unless a real branch point needs a question.`);
 
+    const chapter = currentChapter(store);
+    if (chapter) {
+        parts.push(`[Story outline — current chapter]
+The chapter outline is a compass, not a script. Move the scene naturally toward the current chapter goal and turning point through character autonomy, choices, relationship state, flags, and living-world threads. Watch the branch conditions in <living_cast>; let refusal, failure, and derailment become valid routes instead of forcing the planned route. Do not resolve the holdback early, do not explain the outline, and do not present branches as a binary menu. A chapter ends only when its goal or turning point actually resolves; ordinary progress stays in the chapter.`);
+    }
+
     if (ripeThreads.length) {
         parts.push(`[Living world — ripe thread]
 One causal thread is ripe. Let it surface only through a natural trace when the scene timing fits: a message, a visit, evidence, a changed plan, a deadline, or someone acting on what they know. Surface at most one thread, do not invent a random incident, and do not force it into an intimate or unrelated beat if a scene transition is the natural place. Suspicion and risk accumulate; a good excuse cools the moment but does not reset the baseline.`);
@@ -1680,6 +1947,35 @@ async function assembleBlock(store, budgetTokens) {
     // World setting from blocks — static reference, always included.
     if (store.worldSetting) {
         sections.push({ key: 'worldSetting', text: `## World\n${store.worldSetting}`, priority: 1 });
+    }
+
+    const story = ensureStoryShape(store);
+    const chapter = currentChapter(store);
+    if (chapter) {
+        const lines = [`## Current chapter: ${chapter.title}`];
+        if (story.title) lines.push(`Story: ${story.title}`);
+        if (chapter.goal) lines.push(`Goal: ${chapter.goal}`);
+        if (chapter.conflict) lines.push(`Conflict: ${chapter.conflict}`);
+        if (chapter.turningPoint) lines.push(`Turning point approaching: ${chapter.turningPoint}`);
+        if (chapter.branchConditions.length) {
+            lines.push('Branch conditions to watch:');
+            for (const c of chapter.branchConditions) {
+                lines.push(`- [${c.status}] ${c.label}${c.condition ? `: ${c.condition}` : ''}`);
+            }
+        }
+        if (chapter.holdback) lines.push(`Do not resolve yet: ${chapter.holdback}`);
+        const activeFlags = story.flags.filter(f => f.status === 'active');
+        if (activeFlags.length) {
+            lines.push('Route flags: ' + activeFlags.map(f => `${f.label}${f.value ? `=${f.value}` : ''}`).join(' | '));
+        }
+        const isFinalChapter = !story.chapters.some(ch => ch.status === 'upcoming');
+        if (isFinalChapter && story.endings.length) {
+            lines.push('Possible endings now in reach:');
+            for (const e of story.endings.filter(x => x.status === 'possible' || x.status === 'locked')) {
+                lines.push(`- ${e.title}: ${e.condition}${e.requirements ? ` / ${e.requirements}` : ''}`);
+            }
+        }
+        sections.push({ key: 'storyChapter', text: lines.join('\n'), priority: 1 });
     }
 
     // Locations: the full list is cheap (one line each, always in);
@@ -2075,14 +2371,19 @@ function sanitizeSetupDraft(obj) {
         .map(x => ({ name: String(x.name).trim(), detail: String(x.detail || '').trim().slice(0, 3000) }));
     const threads = (Array.isArray(obj.threads) ? obj.threads : [])
         .map(sanitizeThread).filter(Boolean).slice(0, 6);
+    const story = sanitizeStory(obj.story || {
+        title: obj.storyTitle, premise: obj.premise, theme: obj.theme,
+        chapters: obj.chapters, endings: obj.endings, flags: obj.flags,
+    });
     const draft = {
+        story,
         worldSetting: String(obj.worldSetting || '').trim().slice(0, 6000),
         currentLocation: String(obj.currentLocation || '').trim(),
         openingScene: String(obj.openingScene || '').trim().slice(0, 3000),
         characters, locations, threads,
         createdAt: Date.now(),
     };
-    if (!draft.worldSetting && characters.length === 0 && locations.length === 0) return null;
+    if (!draft.worldSetting && characters.length === 0 && locations.length === 0 && story.chapters.length === 0) return null;
     if (!draft.currentLocation && locations.length) draft.currentLocation = locations[0].name;
     return draft;
 }
@@ -2109,10 +2410,10 @@ async function callSetupExtractor(systemPrompt, userPrompt) {
     if (s.connectionSource === 'profile' && !s.profileId) {
         const ctx = SillyTavern.getContext();
         if (typeof ctx.generateRaw !== 'function') throw new Error('generateRaw is not available');
-        const res = await ctx.generateRaw({ prompt: userPrompt, systemPrompt, responseLength: 6000 });
+        const res = await ctx.generateRaw({ prompt: userPrompt, systemPrompt, responseLength: 9000 });
         return extractText(res);
     }
-    return callSubModel(systemPrompt, userPrompt);
+    return callSubModel(systemPrompt, userPrompt, 9000);
 }
 
 async function extractSetupDraft() {
@@ -2134,7 +2435,7 @@ ${transcript}
 </setup_conversation>
 
 Convert the FINAL agreed setup into JSON with exactly this shape:
-{"worldSetting":"...","currentLocation":"...","openingScene":"...","characters":[{"name":"called name","profile":"Japanese markdown profile","present":true,"state":{"familiarity":0,"trust":0,"affection":0,"desire":0,"wariness":0,"intimacy":0,"stage":"...","stance":"...","boundary":"...","evidence":"..."},"agenda":{"want":"...","protect":"...","nextMove":"...","problem":"..."},"boundaries":["..."],"milestones":["..."]}],"locations":[{"name":"...","detail":"Japanese markdown detail"}],"threads":[{"title":"...","owner":"...","detail":"...","heat":0,"nextTrigger":"...","status":"active"}]}
+{"story":{"title":"...","premise":"...","theme":"...","chapters":[{"title":"第1章 ...","goal":"...","conflict":"...","turningPoint":"...","branchConditions":[{"label":"...","condition":"...","status":"pending"}],"nextCandidates":["第2章 ..."],"holdback":"...","status":"upcoming"}],"endings":[{"title":"...","condition":"...","requirements":"...","avoid":false,"epilogue":"...","status":"possible"}],"flags":[{"label":"...","value":"...","detail":"...","status":"active"}]},"worldSetting":"...","currentLocation":"...","openingScene":"...","characters":[{"name":"called name","profile":"Japanese markdown profile","present":true,"state":{"familiarity":0,"trust":0,"affection":0,"desire":0,"wariness":0,"intimacy":0,"stage":"...","stance":"...","boundary":"...","evidence":"..."},"agenda":{"want":"...","protect":"...","nextMove":"...","problem":"..."},"boundaries":["..."],"milestones":["..."]}],"locations":[{"name":"...","detail":"Japanese markdown detail"}],"threads":[{"title":"...","owner":"...","detail":"...","heat":0,"nextTrigger":"...","status":"active"}]}
 
 Rules:
 - Use the latest corrected version when the conversation revised an earlier proposal.
@@ -2144,6 +2445,9 @@ Rules:
 - State numbers are 0-100. For a first meeting, familiarity/trust/affection/intimacy stay low and wariness is normally 45-70. For an established lover/spouse/premise relationship, set the numbers to that premise instead. Desire may differ from affection and intimacy.
 - present=true only for characters in the opening scene.
 - Threads are causal living-world threads already in motion, heat 0-100. Do not add random incidents.
+- Story outline: 5-8 chapters unless the user asked otherwise. Each chapter needs goal, conflict, turningPoint, 1-4 branchConditions, nextCandidates using exact later chapter titles, and holdback (what must not resolve too early).
+- Endings: 3-5 candidates with condition, requirements, avoid flag, and epilogue direction. Do not make one ending mandatory; branches must remain reachable through choices, relationship state, flags, and threads.
+- The outline is a compass, not a script. Preserve refusal, failure, and derailment as valid routes.
 - openingScene is a concrete instruction for the first story reply, in Japanese.`;
         const raw = await callSetupExtractor(systemPrompt, userPrompt);
         const draft = parseSetupDraft(raw);
@@ -2197,6 +2501,7 @@ function applySetupDraft() {
         if (ch.present) store.presence.push({ index: end, name: item.name, action: 'login' });
     }
     store.threads = (draft.threads || []).map(sanitizeThread).filter(Boolean);
+    store.story = sanitizeStory(draft.story || emptyStory());
     store.openingScene = draft.openingScene || '';
     store.phase = 'active';
     store.setupRange = { start: Math.max(0, store.setupRange?.start || 0), end };
@@ -2206,7 +2511,7 @@ function applySetupDraft() {
     store.writtenUpTo = Math.max(store.writtenUpTo, end);
     store.appliedUpTo = Math.max(store.appliedUpTo, end);
     if (store.openingScene) {
-        store.pendingInstruction = `Begin the story now with this opening scene. Do not explain the setup. Declare the current place and any entering characters with Living Cast blocks.\n${store.openingScene}`;
+        store.pendingInstruction = `Begin the story now with this opening scene. Do not explain the setup or outline. Follow the current chapter as a compass, not a script. Declare the current place and any entering characters with Living Cast blocks.\n${store.openingScene}`;
     }
     markSetupMessages();
     saveStore();
@@ -2262,14 +2567,14 @@ function renderSetupBanner() {
     el.dataset.signature = signature;
     if (inSetup) {
         el.innerHTML = `
-            <div class="lc-setup-text"><b>設定フェーズ中</b><span>提案を修正したら開始できます</span></div>
+            <div class="lc-setup-text"><b>設定フェーズ中</b><span>章立てと分岐を修正したら開始できます</span></div>
             <div class="lc-setup-btns">
                 <button type="button" class="lc-setup-primary" data-setup-act="finish" ${setupBusy ? 'disabled' : ''}>${setupBusy ? '作成中…' : 'この設定で開始'}</button>
                 <button type="button" data-setup-act="cancel">中止</button>
             </div>`;
     } else {
         el.innerHTML = `
-            <div class="lc-setup-text"><b>設定フェーズに入りますか？</b><span>漠然とした案からキャラ・場所・初期関係を作ります</span></div>
+            <div class="lc-setup-text"><b>設定フェーズに入りますか？</b><span>構想からキャラ・章立て・分岐・結末候補を作ります</span></div>
             <div class="lc-setup-btns">
                 <button type="button" class="lc-setup-primary" data-setup-act="start">設定を始める</button>
                 <button type="button" data-setup-act="skip">通常開始</button>
@@ -2285,13 +2590,15 @@ function renderSetupBanner() {
 let lcAppEl = null;
 let lcPopupOpen = false;
 let lcPopupInstance = null;
-let lcTab = 'cast'; // 'cast' | 'memory' | 'world' | 'settings' (setup parked)
+let lcTab = 'story'; // 'story' | 'cast' | 'memory' | 'world' | 'settings'
+let storyBusy = false;
 let lcSelectedChar = null;
 let lcSelectedLoc = null;
 let lcMemoryFilter = 'world';
 let lcInjectionView = null;
 
 const LC_TABS = [
+    ['story', '物語'],
     ['cast', 'キャラ'],
     ['memory', '記憶'],
     ['world', '世界'],
@@ -2299,7 +2606,7 @@ const LC_TABS = [
 ];
 
 function phaseLabel(phase) {
-    return { undecided: '本編', setup: '本編', active: '本編', skipped: '本編' }[phase] || '本編';
+    return { undecided: '未開始', setup: '設定中', active: '本編', skipped: '本編' }[phase] || '本編';
 }
 
 function statusText() {
@@ -2317,10 +2624,10 @@ function statusText() {
         tok = '履歴 ≈ ? tok';
     }
     const unwritten = lastUnwrittenEstimate >= 0 ? `未書込 ≈ ${lastUnwrittenEstimate} tok` : '';
-    const work = isWorking ? ' · 記憶を作成中…' : '';
+    const work = isWorking ? ' · 記憶を作成中…' : setupBusy ? ' · 設定を作成中…' : storyBusy ? ' · 章立てを組み替え中…' : '';
     const err = lastWriterError ? ` · ⚠️ ${lastWriterError}` : '';
     const drop = lastDroppedNote ? ` · ⚠️ ${lastDroppedNote}` : '';
-    return `${tok}${unwritten ? ` ／ ${unwritten}` : ''} ／ 登場中 ${present}/${names.length} ／ 書込 ${store.writtenUpTo}・反映 ${store.appliedUpTo}${work}${err}${drop}`;
+    return `${storyProgressText(store)} ／ ${tok}${unwritten ? ` ／ ${unwritten}` : ''} ／ 登場中 ${present}/${names.length} ／ 書込 ${store.writtenUpTo}・反映 ${store.appliedUpTo}${work}${err}${drop}`;
 }
 
 function buildLauncherAndApp() {
@@ -2413,8 +2720,8 @@ function updateLauncher() {
     }
     const face = el.querySelector('.lc-launcher-face');
     const spinner = el.querySelector('.lc-launcher-spinner');
-    if (face) face.hidden = isWorking || setupBusy;
-    if (spinner) spinner.hidden = !(isWorking || setupBusy);
+    if (face) face.hidden = isWorking || setupBusy || storyBusy;
+    if (spinner) spinner.hidden = !(isWorking || setupBusy || storyBusy);
     el.style.opacity = s.enabled ? '1' : '0.45';
 }
 
@@ -2446,7 +2753,7 @@ function buildAppContent() {
 }
 
 function openLivingCast(tab) {
-    if (tab === 'ops' || tab === 'setup') tab = 'cast';
+    if (tab === 'ops' || tab === 'setup') tab = 'story';
     if (tab && LC_TABS.some(([key]) => key === tab)) lcTab = tab;
     const el = buildAppContent();
     renderApp(true);
@@ -2539,12 +2846,23 @@ function setupDraftHtml(store) {
     }).join('');
     const locs = d.locations.map((l) => `<span class="lc-chip">${escapeHtml(l.name)}</span>`).join('');
     const threads = d.threads.map((t) => `<div class="lc-draft-row"><b>${escapeHtml(t.title)}</b><span>熱量 ${t.heat}</span></div>`).join('');
+    const story = sanitizeStory(d.story || emptyStory());
+    const chapters = story.chapters.map((ch, i) => `
+        <div class="lc-draft-chapter">
+            <b>${escapeHtml(ch.title)}</b>
+            ${ch.goal ? `<span>目的: ${escapeHtml(ch.goal)}</span>` : ''}
+            ${ch.conflict ? `<span>葛藤: ${escapeHtml(ch.conflict)}</span>` : ''}
+            ${ch.branchConditions.length ? `<small>分岐: ${ch.branchConditions.map(c => escapeHtml(c.label)).join('／')}</small>` : ''}
+        </div>`).join('');
+    const endings = story.endings.map((e) => `<div class="lc-draft-row"><b>${escapeHtml(e.title)}</b><span>${e.avoid ? '避けたい結末' : '結末候補'}</span><small>${escapeHtml(e.condition || '')}</small></div>`).join('');
     return `
     <section class="lc-card lc-card-accent">
         <div class="lc-section-head"><h3>登録内容の確認</h3><span class="lc-pill lc-pill-mint">未登録</span></div>
         <p class="lc-copy">${escapeHtml(d.worldSetting || '世界設定なし')}</p>
         <h4>キャラクター</h4>${chars || '<p class="lc-empty">なし</p>'}
         <h4>場所</h4><div class="lc-chips">${locs || '<span class="lc-empty">なし</span>'}</div>
+        <h4>章立て</h4>${chapters || '<p class="lc-empty">なし</p>'}
+        <h4>結末候補</h4>${endings || '<p class="lc-empty">なし</p>'}
         <h4>進行中の糸</h4>${threads || '<p class="lc-empty">なし</p>'}
         <h4>開始場面</h4><p class="lc-copy">${escapeHtml(d.openingScene || 'なし')}</p>
         <div class="lc-actions lc-actions-stack">
@@ -2552,6 +2870,218 @@ function setupDraftHtml(store) {
             <button class="lc-btn" type="button" data-act="setup-revise">修正に戻る</button>
         </div>
     </section>`;
+}
+
+
+function chapterStatusLabel(status) {
+    return { current: '現在章', upcoming: '予定', completed: '完了', skipped: '見送り' }[status] || status;
+}
+function conditionStatusLabel(status) {
+    return { pending: '未判定', met: '成立', missed: '不成立' }[status] || status;
+}
+function endingStatusLabel(status) {
+    return { possible: '候補', locked: '接近中', reached: '到達', closed: '閉じた' }[status] || status;
+}
+
+function storyViewHtml(store) {
+    const story = ensureStoryShape(store);
+    const chapter = currentChapter(store);
+    const hasData = storeHasStoryData(store);
+    let setupHero = '';
+    if (store.phase === 'setup') {
+        setupHero = `
+        <section class="lc-hero">
+            <span class="lc-pill lc-pill-violet">設定フェーズ中</span>
+            <h2>構想から、章立てと分岐を作る。</h2>
+            <p>チャットで希望を送ると、世界・キャラ・場所・章立て・各章の分岐・結末候補・開始場面を提案します。直したい所はそのまま返信してください。</p>
+            <button class="lc-btn lc-btn-primary lc-btn-large" type="button" data-act="setup-finish" ${setupBusy ? 'disabled' : ''}>${setupBusy ? '登録内容を作成中…' : 'この設定で開始'}</button>
+            <button class="lc-btn lc-btn-quiet" type="button" data-act="setup-cancel">設定フェーズを中止</button>
+        </section>`;
+    } else if (!story.chapters.length && !hasData) {
+        setupHero = `
+        <section class="lc-hero">
+            <span class="lc-pill lc-pill-amber">新規チャット</span>
+            <h2>設定フェーズに入りますか？</h2>
+            <p>漠然とした構想から、キャラ・場所・5〜8章の章立て・分岐・結末候補まで作ります。過程は自由で、章立ては羅針盤として使います。</p>
+            <button class="lc-btn lc-btn-primary lc-btn-large" type="button" data-act="setup-start">設定を始める</button>
+            <div class="lc-actions">
+                <button class="lc-btn" type="button" data-act="setup-skip">通常開始</button>
+                <button class="lc-btn lc-btn-quiet" type="button" data-act="setup-never">このカードでは聞かない</button>
+            </div>
+        </section>`;
+    }
+
+    const done = story.chapters.filter(ch => ch.status === 'completed').length;
+    const progress = story.chapters.length ? Math.round((done / story.chapters.length) * 100) : 0;
+    const currentHtml = chapter ? `
+    <section class="lc-card lc-card-accent lc-current-chapter">
+        <div class="lc-section-head">
+            <div><span class="lc-pill lc-pill-mint">現在章</span><h2>${escapeHtml(chapter.title)}</h2></div>
+            <b>${done + 1}/${story.chapters.length}</b>
+        </div>
+        <div class="lc-progress"><span style="width:${progress}%"></span></div>
+        ${chapter.goal ? `<p class="lc-copy"><b>目的</b><br>${escapeHtml(chapter.goal)}</p>` : ''}
+        ${chapter.conflict ? `<p class="lc-copy"><b>葛藤</b><br>${escapeHtml(chapter.conflict)}</p>` : ''}
+        ${chapter.turningPoint ? `<p class="lc-copy"><b>転換点</b><br>${escapeHtml(chapter.turningPoint)}</p>` : ''}
+        ${chapter.holdback ? `<p class="lc-copy lc-holdback"><b>まだ解決しない</b><br>${escapeHtml(chapter.holdback)}</p>` : ''}
+        <h4>分岐条件</h4>
+        <div class="lc-condition-list">
+            ${chapter.branchConditions.map(c => `
+            <button class="lc-condition is-${c.status}" type="button" data-act="story-condition" data-id="${escapeHtml(c.id)}">
+                <span><b>${escapeHtml(c.label)}</b>${c.condition ? `<small>${escapeHtml(c.condition)}</small>` : ''}</span>
+                <em>${conditionStatusLabel(c.status)}</em>
+            </button>`).join('') || '<p class="lc-empty">分岐条件はありません</p>'}
+        </div>
+        <details class="lc-details">
+            <summary>現在章を編集</summary>
+            <label class="lc-field"><span>章題</span><input class="lc-input" id="lc-chapter-title" value="${escapeHtml(chapter.title)}"></label>
+            <label class="lc-field"><span>目的</span><textarea class="lc-textarea" id="lc-chapter-goal" rows="2">${escapeHtml(chapter.goal)}</textarea></label>
+            <label class="lc-field"><span>葛藤</span><textarea class="lc-textarea" id="lc-chapter-conflict" rows="2">${escapeHtml(chapter.conflict)}</textarea></label>
+            <label class="lc-field"><span>転換点</span><textarea class="lc-textarea" id="lc-chapter-turning" rows="2">${escapeHtml(chapter.turningPoint)}</textarea></label>
+            <label class="lc-field"><span>まだ解決しないこと</span><textarea class="lc-textarea" id="lc-chapter-holdback" rows="2">${escapeHtml(chapter.holdback)}</textarea></label>
+            <button class="lc-btn lc-btn-primary" type="button" data-act="story-chapter-save">現在章を保存</button>
+        </details>
+        <div class="lc-actions lc-actions-stack">
+            <button class="lc-btn" type="button" data-act="story-advance">この章を終えて次へ</button>
+            <button class="lc-btn" type="button" data-act="story-revise" ${storyBusy ? 'disabled' : ''}>${storyBusy ? '組み替え中…' : '残りの章立てを組み替える'}</button>
+        </div>
+    </section>` : (story.chapters.length ? `
+    <section class="lc-card lc-card-accent"><span class="lc-pill lc-pill-mint">物語完了</span><h2>${escapeHtml(story.title || '章立てを終えました')}</h2><p class="lc-copy">結末候補と分岐履歴を確認できます。</p></section>` : '');
+
+    const chaptersHtml = story.chapters.length ? `
+    <section class="lc-card">
+        <div class="lc-section-head"><h3>章立て</h3><span class="lc-pill">${done}/${story.chapters.length} 完了</span></div>
+        <div class="lc-chapter-list">
+        ${story.chapters.map(ch => `
+            <article class="lc-chapter is-${ch.status}">
+                <div class="lc-chapter-head"><b>${escapeHtml(ch.title)}</b><span class="lc-pill ${ch.status === 'current' ? 'lc-pill-mint' : ch.status === 'completed' ? 'lc-pill-violet' : ''}">${chapterStatusLabel(ch.status)}</span></div>
+                ${ch.goal ? `<p>${escapeHtml(ch.goal)}</p>` : ''}
+                ${ch.branchTaken ? `<small>分岐: ${escapeHtml(ch.branchTaken)}</small>` : ''}
+                ${ch.result ? `<small>${escapeHtml(ch.result)}</small>` : ''}
+                ${ch.status === 'upcoming' ? `<button class="lc-btn lc-btn-quiet" type="button" data-act="story-chapter-delete" data-id="${escapeHtml(ch.id)}">この予定章を削除</button>` : ''}
+            </article>`).join('')}
+        </div>
+        <details class="lc-details">
+            <summary>章を追加</summary>
+            <label class="lc-field"><span>章題</span><input class="lc-input" id="lc-new-chapter-title" placeholder="第${story.chapters.length + 1}章 ..."></label>
+            <label class="lc-field"><span>目的</span><textarea class="lc-textarea" id="lc-new-chapter-goal" rows="2"></textarea></label>
+            <label class="lc-field"><span>葛藤</span><textarea class="lc-textarea" id="lc-new-chapter-conflict" rows="2"></textarea></label>
+            <button class="lc-btn lc-btn-primary" type="button" data-act="story-chapter-add">章を追加</button>
+        </details>
+    </section>` : `
+    <section class="lc-card">
+        <h3>章立てはまだありません</h3>
+        <p class="lc-copy">通常開始でも遊べます。あとから章を手動で追加することもできます。</p>
+        <label class="lc-field"><span>最初の章題</span><input class="lc-input" id="lc-new-chapter-title" placeholder="第1章 ..."></label>
+        <label class="lc-field"><span>目的</span><textarea class="lc-textarea" id="lc-new-chapter-goal" rows="2"></textarea></label>
+        <label class="lc-field"><span>葛藤</span><textarea class="lc-textarea" id="lc-new-chapter-conflict" rows="2"></textarea></label>
+        <button class="lc-btn lc-btn-primary" type="button" data-act="story-chapter-add">章を追加</button>
+    </section>`;
+
+    const flagsHtml = `
+    <section class="lc-card">
+        <h3>ルートフラグ</h3>
+        <div class="lc-flag-list">
+        ${story.flags.map(f => `
+            <div class="lc-flag ${f.status === 'resolved' ? 'is-resolved' : ''}">
+                <span><b>${escapeHtml(f.label)}</b>${f.value ? `<small>${escapeHtml(f.value)}</small>` : ''}${f.detail ? `<small>${escapeHtml(f.detail)}</small>` : ''}</span>
+                <button class="lc-btn lc-btn-quiet" type="button" data-act="story-flag-toggle" data-id="${escapeHtml(f.id)}">${f.status === 'resolved' ? '再開' : '解決'}</button>
+                <button class="lc-btn lc-btn-danger" type="button" data-act="story-flag-delete" data-id="${escapeHtml(f.id)}">削除</button>
+            </div>`).join('') || '<p class="lc-empty">フラグはありません</p>'}
+        </div>
+        <div class="lc-inline-form">
+            <input class="lc-input" id="lc-new-flag-label" placeholder="フラグ名">
+            <input class="lc-input" id="lc-new-flag-value" placeholder="値・状態">
+            <button class="lc-btn lc-btn-primary" type="button" data-act="story-flag-add">追加</button>
+        </div>
+    </section>`;
+
+    const endingsHtml = `
+    <section class="lc-card">
+        <h3>結末候補</h3>
+        <div class="lc-ending-list">
+        ${story.endings.map(e => `
+            <article class="lc-ending is-${e.status}">
+                <div class="lc-chapter-head"><b>${escapeHtml(e.title)}</b><span class="lc-pill ${e.status === 'reached' ? 'lc-pill-mint' : e.avoid ? 'lc-pill-amber' : ''}">${e.avoid ? '避けたい · ' : ''}${endingStatusLabel(e.status)}</span></div>
+                ${e.condition ? `<p>${escapeHtml(e.condition)}</p>` : ''}
+                ${e.requirements ? `<small>条件: ${escapeHtml(e.requirements)}</small>` : ''}
+                ${e.epilogue ? `<small>エピローグ: ${escapeHtml(e.epilogue)}</small>` : ''}
+                <label class="lc-field"><span>状態</span>
+                    <select class="lc-input" data-ending-status="${escapeHtml(e.id)}">
+                        ${['possible', 'locked', 'reached', 'closed'].map(v => `<option value="${v}" ${e.status === v ? 'selected' : ''}>${endingStatusLabel(v)}</option>`).join('')}
+                    </select>
+                </label>
+            </article>`).join('') || '<p class="lc-empty">結末候補はありません</p>'}
+        </div>
+        <details class="lc-details">
+            <summary>結末候補を追加</summary>
+            <label class="lc-field"><span>結末名</span><input class="lc-input" id="lc-new-ending-title"></label>
+            <label class="lc-field"><span>到達条件</span><textarea class="lc-textarea" id="lc-new-ending-condition" rows="2"></textarea></label>
+            <button class="lc-btn lc-btn-primary" type="button" data-act="story-ending-add">結末候補を追加</button>
+        </details>
+    </section>`;
+
+    const historyHtml = story.branchHistory.length ? `
+    <section class="lc-card">
+        <h3>分岐履歴</h3>
+        ${story.branchHistory.slice().reverse().map(h => `<div class="lc-draft-row"><b>${escapeHtml(h.chapterTitle)}</b><span>${escapeHtml(h.branch || '分岐未記録')}</span><small>${escapeHtml(h.result || '')}</small></div>`).join('')}
+    </section>` : '';
+
+    return `
+        ${setupHero}
+        ${setupDraftHtml(store)}
+        ${story.title || story.premise || story.theme ? `<section class="lc-card"><span class="lc-pill lc-pill-violet">物語</span><h2>${escapeHtml(story.title || '無題')}</h2>${story.premise ? `<p class="lc-copy">${escapeHtml(story.premise)}</p>` : ''}${story.theme ? `<p class="lc-copy"><b>主題</b><br>${escapeHtml(story.theme)}</p>` : ''}</section>` : ''}
+        ${currentHtml}
+        ${chaptersHtml}
+        ${flagsHtml}
+        ${endingsHtml}
+        ${historyHtml}
+        ${store.setupHiddenRange ? '<section class="lc-card"><button class="lc-btn" type="button" data-act="setup-unhide">隠した設定会話を戻す</button></section>' : ''}`;
+}
+
+async function reviseStoryOutline() {
+    const store = getStore();
+    if (!store || storyBusy) return false;
+    const story = ensureStoryShape(store);
+    if (!story.chapters.length) return false;
+    storyBusy = true;
+    updateUI();
+    renderApp(true);
+    try {
+        const completed = story.chapters.filter(ch => ch.status === 'completed')
+            .map(ch => `${ch.title}: ${ch.branchTaken || ch.result || '完了'}`).join('\n') || '(none)';
+        const cast = characterNames(store).map(name => {
+            const ch = store.characters[name];
+            return `${name}: ${profileOneLiner(ch.profile)} state=${JSON.stringify(ch.state)} agenda=${JSON.stringify(ch.agenda)}`;
+        }).join('\n') || '(none)';
+        const systemPrompt = 'You revise the remaining chapters of a fictional roleplay outline. Output ONLY strict JSON. No preamble, no commentary, no code fences.';
+        const userPrompt = `<story>\nTitle: ${story.title}\nPremise: ${story.premise}\nTheme: ${story.theme}\n</story>\n\n<completed_chapters>\n${completed}\n</completed_chapters>\n\n<current_outline_state>\n${storyJudgeText(store)}\n</current_outline_state>\n\n<cast>\n${cast}\n</cast>\n\n<world>\n${store.worldSetting}\n${worldSoFarText(store)}\n</world>\n\n<threads>\n${(store.threads || []).map(x => `${x.title} heat=${x.heat} ${x.detail}`).join('\n')}\n</threads>\n\nRevise only the chapters after the current chapter, based on what has actually happened. Keep the current chapter unchanged. Return JSON exactly as {"chapters":[{"title":"...","goal":"...","conflict":"...","turningPoint":"...","branchConditions":[{"label":"...","condition":"...","status":"pending"}],"nextCandidates":["..."],"holdback":"..."}],"endings":[{"title":"...","condition":"...","requirements":"...","avoid":false,"epilogue":"...","status":"possible"}]}. Use 2-7 remaining chapters and 3-5 endings. The outline is a compass, not a script; refusal, failure, and derailment remain valid routes.`;
+        const raw = await callSetupExtractor(systemPrompt, userPrompt);
+        const text = cleanModelText(raw).replace(/```(?:json)?/gi, '');
+        let parsed = null;
+        for (const candidate of extractJsonCandidates(text).reverse()) {
+            try { parsed = JSON.parse(repairJsonStrings(candidate)); break; } catch { /* next */ }
+        }
+        const revised = (Array.isArray(parsed?.chapters) ? parsed.chapters : [])
+            .map((ch, i) => sanitizeChapter({ ...ch, status: 'upcoming' }, i)).filter(Boolean);
+        if (!revised.length) throw new Error('組み替え結果を読めませんでした');
+        const kept = story.chapters.filter(ch => ch.status !== 'upcoming');
+        story.chapters = [...kept, ...revised];
+        const endings = (Array.isArray(parsed?.endings) ? parsed.endings : []).map(sanitizeEnding).filter(Boolean);
+        if (endings.length) story.endings = endings;
+        store.story = sanitizeStory(story);
+        saveStore();
+        toastr.success('残りの章立てを組み替えました', 'Living Cast');
+        return true;
+    } catch (e) {
+        warn('story revision failed:', e);
+        toastr.error(`章立ての組み替えエラー: ${e?.message || e}`, 'Living Cast');
+        return false;
+    } finally {
+        storyBusy = false;
+        updateUI();
+        renderApp(true);
+    }
 }
 
 function setupViewHtml(store) {
@@ -2842,6 +3372,7 @@ function settingsViewHtml() {
     <section class="lc-card">
         <h3>基本</h3>
         ${settingToggle('enabled', 'Living Castを有効にする')}
+        ${settingSelect('setupPromptMode', '新規チャットの設定フェーズ', [['ask', '毎回聞く'], ['always', '常に対象にする'], ['never', '聞かない']])}
         ${settingToggle('dynamicPrompts', '宣言ルールを動的に注入', 'ONならプリセットへ宣言ルールを貼る必要はありません')}
         ${settingSelect('injectionMethod', '記憶の注入方法', [['interceptor', '生成直前に差し込む'], ['extension', '拡張プロンプトとして登録']])}
         ${settingToggle('ghostVisuals', '記憶済みメッセージを薄く表示')}
@@ -2894,6 +3425,7 @@ function renderApp(force = false) {
         return;
     }
     const views = {
+        story: storyViewHtml,
         cast: castViewHtml,
         memory: memoryViewHtml,
         world: worldViewHtml,
@@ -2910,7 +3442,7 @@ function renderApp(force = false) {
         <nav class="lc-tabs" aria-label="Living Cast">
             ${LC_TABS.map(([key, label]) => `<button type="button" class="${lcTab === key ? 'is-active' : ''}" data-act="tab" data-tab="${key}">${label}</button>`).join('')}
         </nav>
-        <main class="lc-scroll">${(views[lcTab] || castViewHtml)(store)}</main>`;
+        <main class="lc-scroll">${(views[lcTab] || storyViewHtml)(store)}</main>`;
     populateProfileSelect();
 }
 
@@ -2980,6 +3512,105 @@ async function onAppClick(e) {
             renderApp(true);
             toastr.success('設定会話をプロンプトに戻しました', 'Living Cast');
             break;
+
+        case 'story-condition': {
+            const chapter = currentChapter(store);
+            const condition = chapter?.branchConditions.find(c => c.id === btn.dataset.id);
+            if (!condition) break;
+            condition.status = condition.status === 'pending' ? 'met' : condition.status === 'met' ? 'missed' : 'pending';
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'story-chapter-save': {
+            const chapter = currentChapter(store);
+            if (!chapter) break;
+            chapter.title = value('#lc-chapter-title') || chapter.title;
+            chapter.goal = value('#lc-chapter-goal');
+            chapter.conflict = value('#lc-chapter-conflict');
+            chapter.turningPoint = value('#lc-chapter-turning');
+            chapter.holdback = value('#lc-chapter-holdback');
+            saveStore();
+            renderApp(true);
+            toastr.success('現在章を保存しました', 'Living Cast');
+            break;
+        }
+        case 'story-advance': {
+            const chapter = currentChapter(store);
+            if (!chapter) break;
+            if (!confirm(`「${chapter.title}」を終えて次の章へ進みますか？`)) break;
+            applyStoryUpdate(store, { chapter: { advance: true, status: 'complete', branchTaken: '手動で進行', result: 'ユーザーが章を進めた' } });
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'story-revise':
+            if (confirm('現在の進行に合わせて、残りの章立てと結末候補を組み替えますか？')) await reviseStoryOutline();
+            break;
+        case 'story-chapter-add': {
+            const story = ensureStoryShape(store);
+            const title = value('#lc-new-chapter-title') || `第${story.chapters.length + 1}章`;
+            const chapter = sanitizeChapter({
+                title,
+                goal: value('#lc-new-chapter-goal'),
+                conflict: value('#lc-new-chapter-conflict'),
+                status: story.chapters.length ? 'upcoming' : 'current',
+            }, story.chapters.length);
+            story.chapters.push(chapter);
+            store.story = sanitizeStory(story);
+            if (store.phase === 'undecided' || store.phase === 'skipped') store.phase = 'active';
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'story-chapter-delete': {
+            const story = ensureStoryShape(store);
+            const chapter = story.chapters.find(ch => ch.id === btn.dataset.id);
+            if (!chapter || chapter.status !== 'upcoming') break;
+            if (!confirm(`予定章「${chapter.title}」を削除しますか？`)) break;
+            story.chapters = story.chapters.filter(ch => ch.id !== chapter.id);
+            store.story = sanitizeStory(story);
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'story-flag-add': {
+            const label = value('#lc-new-flag-label');
+            if (!label) { toastr.warning('フラグ名を入力してください', 'Living Cast'); break; }
+            const story = ensureStoryShape(store);
+            story.flags.push(sanitizeStoryFlag({ label, value: value('#lc-new-flag-value'), status: 'active' }));
+            store.story = sanitizeStory(story);
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'story-flag-toggle': {
+            const flag = ensureStoryShape(store).flags.find(f => f.id === btn.dataset.id);
+            if (!flag) break;
+            flag.status = flag.status === 'resolved' ? 'active' : 'resolved';
+            flag.updated = Date.now();
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'story-flag-delete': {
+            const story = ensureStoryShape(store);
+            story.flags = story.flags.filter(f => f.id !== btn.dataset.id);
+            store.story = sanitizeStory(story);
+            saveStore();
+            renderApp(true);
+            break;
+        }
+        case 'story-ending-add': {
+            const title = value('#lc-new-ending-title');
+            if (!title) { toastr.warning('結末名を入力してください', 'Living Cast'); break; }
+            const story = ensureStoryShape(store);
+            story.endings.push(sanitizeEnding({ title, condition: value('#lc-new-ending-condition'), status: 'possible' }));
+            store.story = sanitizeStory(story);
+            saveStore();
+            renderApp(true);
+            break;
+        }
 
         case 'char-open': lcSelectedChar = decName(btn.dataset.name); renderApp(true); break;
         case 'char-back': lcSelectedChar = null; renderApp(true); break;
@@ -3217,7 +3848,7 @@ async function onAppClick(e) {
             lcSelectedChar = null;
             lcSelectedLoc = null;
             lcMemoryFilter = 'world';
-            lcTab = 'cast';
+            lcTab = 'story';
             renderApp(true);
             break;
     }
@@ -3258,6 +3889,16 @@ function onAppChange(e) {
             renderSetupBanner();
             updateLauncher();
             syncSettingsDrawer();
+        }
+        return;
+    }
+    if (target.matches('[data-ending-status]')) {
+        const ending = ensureStoryShape(store).endings.find(e => e.id === target.dataset.endingStatus);
+        if (ending && ['possible', 'locked', 'reached', 'closed'].includes(target.value)) {
+            ending.status = target.value;
+            if (ending.status === 'reached') ensureStoryShape(store).status = 'completed';
+            saveStore();
+            renderApp(true);
         }
         return;
     }
@@ -3376,7 +4017,7 @@ if (typeof module !== 'undefined' && module.exports) {
         countTextsTotal, ghostTarget, ghostAllNow, refreshExtensionPrompt,
         getTokenCountSource: () => tokenCountSource,
         resetTokenCounterState: () => { tokenFailUntil = 0; tokenCountSource = 'server'; },
-        getStore, getSettings, markAppliedMessages, maybeWriteScene, processNewBlocks, writeMemoriesForRange, SETUP_PHASE_ENABLED,
+        getStore, getSettings, markAppliedMessages, maybeWriteScene, processNewBlocks, writeMemoriesForRange, SETUP_PHASE_ENABLED, emptyStory, sanitizeStory, currentChapter, applyStoryUpdate, storyJudgeText, parseSetupDraft,
         buildDynamicPrompt, buildSetupPrompt, parseSetupDraft, sanitizeSetupDraft, applySetupDraft, extractSetupDraft, startSetup, skipSetup,
         applyStateDelta, applyAgendaUpdate, applyThreadUpdates,
         relationshipBand, relationshipStateText, ensureCharacterShape, defaultCharacterState, inferInitialState,

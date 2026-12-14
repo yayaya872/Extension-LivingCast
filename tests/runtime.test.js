@@ -66,18 +66,32 @@ const lc = require('../index.js');
     assert.equal(store.characters['真希'].state.stage, '初対面');
     assert.ok(ctx.chatMetadata.cast_memory);
 
-    // Parked setup: legacy setup state is normalized back to conventional play.
+    // Setup phase registers the story outline and hides setup conversation.
     ctx.chatMetadata.living_cast = lc.emptyStore();
-    ctx.chatMetadata.living_cast.phase = 'setup';
-    ctx.chatMetadata.living_cast.setupHiddenRange = { start: 0, end: 1 };
-    ctx.chat[0].extra = { ignore: true };
-    ctx.chat[1].extra = { ignore: true };
     store = lc.getStore();
-    assert.equal(store.phase, 'skipped');
-    assert.equal(store.setupHiddenRange, null);
-    assert.equal(ctx.chat[0].extra.ignore, undefined);
-    assert.equal(lc.startSetup(), false);
-    assert.equal(lc.applySetupDraft(), false);
+    assert.equal(lc.startSetup(), true);
+    assert.equal(store.phase, 'setup');
+    store.setupDraft = lc.parseSetupDraft(JSON.stringify({
+        story: {
+            title: '隣同士', premise: '少しずつ近づく', theme: '境界',
+            chapters: [
+                { title: '第1章 挨拶', goal: '顔見知りになる', conflict: '家庭への遠慮', turningPoint: '夕食に誘われる', branchConditions: [{ label: '誘いを受ける' }], nextCandidates: ['第2章 食卓'], holdback: '身体的親密さ' },
+                { title: '第2章 食卓', goal: '距離が縮む', conflict: '夫の疑い', turningPoint: '秘密を共有する', branchConditions: [{ label: '秘密を守る' }], holdback: '結論' },
+            ],
+            endings: [{ title: '穏やかな距離', condition: '境界を守る' }, { title: '破局', condition: '疑いが爆発する', avoid: true }],
+            flags: [{ label: '夕食の約束', value: '未定' }],
+        },
+        worldSetting: '現代日本', currentLocation: 'マンション廊下', openingScene: '廊下で挨拶する',
+        characters: [{ name: '真希', profile: '35歳の隣人', present: true, state: { stage: '隣人', boundary: '急な接近は無理' }, agenda: { want: '話し相手' } }],
+        locations: [{ name: 'マンション廊下', detail: '部屋が並ぶ' }],
+        threads: [],
+    }));
+    assert.equal(lc.applySetupDraft(), true);
+    assert.equal(store.phase, 'active');
+    assert.equal(lc.currentChapter(store).title, '第1章 挨拶');
+    assert.equal(store.story.endings.length, 2);
+    assert.equal(ctx.chat[0].extra.ignore, true);
+    assert.equal(input.value, '（開始）');
 
     // Conventional character creation from declaration blocks.
     ctx.chatMetadata.living_cast = lc.emptyStore();
@@ -110,6 +124,15 @@ livingcast character end -->
     // Relationship/agenda/thread state reaches the story model.
     store.characters['真希'].agenda.nextMove = '夕食に誘う口実を探す';
     store.threads = [{ id: 't1', title: '夫の疑い', owner: '夫', detail: '帰宅時刻を気にしている', heat: 80, nextTrigger: '夜遅く帰る', status: 'active' }];
+    store.story = lc.sanitizeStory({
+        title: '隣同士',
+        chapters: [
+            { title: '第1章 挨拶', goal: '顔見知りになる', conflict: '家庭への遠慮', turningPoint: '夕食に誘われる', branchConditions: [{ label: '誘いを受ける' }], nextCandidates: ['第2章 食卓'], holdback: '身体的親密さ' },
+            { title: '第2章 食卓', goal: '未来章の秘密', conflict: '夫の疑い', turningPoint: '秘密を共有する' },
+        ],
+        endings: [{ title: '未来の結末', condition: 'まだ見せない' }],
+        flags: [{ label: '夕食の約束', value: '未定' }],
+    });
     const activeArray = [{ name: 'たくみ', mes: 'ありがとう', is_user: true }];
     await globalThis.livingCastInterceptor(activeArray, 16384, false, 'normal');
     assert.match(activeArray[0].mes, /<living_cast>/);
@@ -117,6 +140,11 @@ livingcast character end -->
     assert.match(activeArray[0].mes, /夕食に誘う口実を探す/);
     assert.match(activeArray[0].mes, /夫の疑い/);
     assert.match(activeArray.at(-1).mes, /Living Cast — stage declarations/);
+    assert.match(activeArray[0].mes, /Current chapter: 第1章 挨拶/);
+    assert.match(activeArray[0].mes, /誘いを受ける/);
+    assert.doesNotMatch(activeArray[0].mes, /未来章の秘密/);
+    assert.doesNotMatch(activeArray[0].mes, /未来の結末/);
+    assert.match(activeArray.at(-1).mes, /Story outline — current chapter/);
     assert.match(activeArray.at(-1).mes, /Living world — ripe thread/);
     assert.doesNotMatch(activeArray.at(-1).mes, /シナリオ設計役/);
 
@@ -127,6 +155,12 @@ livingcast character end -->
         states: { '真希': { familiarity: 6, trust: 4, affection: 100, desire: 5, wariness: -3, intimacy: 100, stage: '顔見知りの隣人', stance: '好意的だが慎重', boundary: '急な身体的接近には強く警戒する', evidence: '挨拶とお裾分けのやり取り' } },
         agendas: { '真希': { nextMove: '次に会ったら夕食へ誘う' } },
         threads: [{ title: '夫の疑い', owner: '夫', detail: '夕方の様子を気にしている', heatDelta: 10, nextTrigger: '夫と顔を合わせた時', status: 'active' }],
+        story: {
+            flags: [{ label: '夕食の約束', value: '金曜', status: 'active' }],
+            branchConditions: [{ label: '誘いを受ける', status: 'met' }],
+            chapter: { advance: true, status: 'complete', branchTaken: '誘いを受けた', result: '夕食の約束ができた', nextChapterTitle: '第2章 食卓' },
+            endings: [{ title: '未来の結末', status: 'locked' }],
+        },
     });
     const beforeAffection = store.characters['真希'].state.affection;
     assert.equal(await lc.writeMemoriesForRange(0, 2), true);
@@ -137,6 +171,10 @@ livingcast character end -->
     assert.equal(store.characters['真希'].agenda.nextMove, '次に会ったら夕食へ誘う');
     assert.equal(store.threads[0].heat, 90);
     assert.equal(store.writtenUpTo, 2);
+    assert.equal(lc.currentChapter(store).title, '第2章 食卓');
+    assert.equal(store.story.chapters[0].branchConditions[0].status, 'met');
+    assert.equal(store.story.flags[0].value, '金曜');
+    assert.equal(store.story.endings[0].status, 'locked');
 
     console.log('Living Cast runtime tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

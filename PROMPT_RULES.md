@@ -4,7 +4,8 @@ No preset block is required when **dynamic prompts** are enabled.
 
 The extension injects only the modules needed for the current phase and state:
 
-- setup-phase proposal rules
+- setup-phase proposal rules for world, cast, chapters, branches, and endings
+- current-chapter story-outline guidance (future chapters/endings withheld)
 - stage / place declaration rules
 - world, character, and location registration formats when needed
 - relationship, boundary, and autonomy guidance

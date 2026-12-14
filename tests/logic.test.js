@@ -6,12 +6,13 @@ let blocks = lc.parseBlocks('<!-- livingcast: login 真希 --><!-- castmemory: h
 assert.deepEqual(blocks.map(b => b.kind), ['login', 'here', 'boundary']);
 assert.equal(lc.stripBlocks('前<!-- livingcast: milestone 真希 | 初めて手を繋いだ -->後'), '前後');
 
-// Setup phase is parked: even a legacy setup phase gets story rules.
+// Setup phase asks for a story outline, chapters, branches, and endings.
 let store = lc.emptyStore();
-assert.equal(lc.SETUP_PHASE_ENABLED, false);
+assert.equal(lc.SETUP_PHASE_ENABLED, true);
 store.phase = 'setup';
-assert.match(lc.buildDynamicPrompt(store), /stage declarations/);
-assert.doesNotMatch(lc.buildDynamicPrompt(store), /シナリオ設計役/);
+assert.match(lc.buildDynamicPrompt(store), /シナリオ設計役/);
+assert.match(lc.buildDynamicPrompt(store), /5〜8章/);
+assert.match(lc.buildDynamicPrompt(store), /結末候補/);
 store.phase = 'active';
 let prompt = lc.buildDynamicPrompt(store);
 assert.match(prompt, /World registration/);
@@ -29,10 +30,33 @@ store.threads = [{ id: 't1', title: '夫の疑い', owner: '夫', detail: '帰�
 assert.match(lc.buildDynamicPrompt(store), /Living world — ripe thread/);
 
 // Setup draft parsing clamps state and keeps agenda / threads.
-const draft = lc.parseSetupDraft(`前置き {"worldSetting":"現代日本","currentLocation":"自宅","openingScene":"玄関で会う","characters":[{"name":"真希","profile":"35歳の隣人","present":true,"state":{"familiarity":200,"trust":10,"affection":8,"desire":5,"wariness":60,"intimacy":0,"stage":"顔見知り","boundary":"急な接近は無理"},"agenda":{"want":"話し相手","nextMove":"夕食に誘う"}}],"locations":[{"name":"自宅","detail":"マンション"}],"threads":[{"title":"夫の疑い","heat":40,"detail":"まだ薄い"}]} 後書き`);
+const draft = lc.parseSetupDraft(`前置き {"story":{"title":"隣同士","premise":"少しずつ近づく","theme":"境界","chapters":[{"title":"第1章 挨拶","goal":"顔見知りになる","conflict":"家庭への遠慮","turningPoint":"夕食に誘われる","branchConditions":[{"label":"誘いを受ける","condition":"信頼が芽生える"}],"nextCandidates":["第2章 食卓"],"holdback":"身体的親密さ"},{"title":"第2章 食卓","goal":"距離が縮む","conflict":"夫の疑い","turningPoint":"秘密を共有する","branchConditions":[{"label":"秘密を守る"}],"nextCandidates":[],"holdback":"結論"}],"endings":[{"title":"穏やかな距離","condition":"境界を守る"},{"title":"破局","condition":"疑いが爆発する","avoid":true}],"flags":[{"label":"夕食の約束","value":"未定"}]},"worldSetting":"現代日本","currentLocation":"自宅","openingScene":"玄関で会う","characters":[{"name":"真希","profile":"35歳の隣人","present":true,"state":{"familiarity":200,"trust":10,"affection":8,"desire":5,"wariness":60,"intimacy":0,"stage":"顔見知り","boundary":"急な接近は無理"},"agenda":{"want":"話し相手","nextMove":"夕食に誘う"}}],"locations":[{"name":"自宅","detail":"マンション"}],"threads":[{"title":"夫の疑い","heat":40,"detail":"まだ薄い"}]} 後書き`);
 assert.equal(draft.characters[0].state.familiarity, 100);
 assert.equal(draft.characters[0].agenda.nextMove, '夕食に誘う');
 assert.equal(draft.threads[0].heat, 40);
+assert.equal(draft.story.chapters.length, 2);
+assert.equal(draft.story.chapters[0].status, 'current');
+assert.equal(draft.story.endings[1].avoid, true);
+assert.equal(draft.story.flags[0].label, '夕食の約束');
+
+// Story update: condition/flag/endings, then derailment revises remaining chapters.
+store.story = draft.story;
+assert.equal(lc.currentChapter(store).title, '第1章 挨拶');
+lc.applyStoryUpdate(store, {
+    flags: [{ label: '夕食の約束', value: '金曜', status: 'active' }],
+    branchConditions: [{ label: '誘いを受ける', status: 'met' }],
+    endings: [{ title: '穏やかな距離', status: 'locked' }],
+    chapter: { advance: true, status: 'derailed', branchTaken: '夫と先に仲良くなる', result: '想定外の接近', reviseRemaining: [{ title: '第2章 三人の食卓', goal: '疑いと好意が同居する', conflict: '夫の視線', turningPoint: '二人きりになる', branchConditions: [{ label: '一線を守る' }], holdback: '告白' }] },
+});
+assert.equal(store.story.chapters[0].status, 'completed');
+assert.equal(store.story.chapters[0].branchConditions[0].status, 'met');
+assert.equal(lc.currentChapter(store).title, '第2章 三人の食卓');
+assert.equal(store.story.flags[0].value, '金曜');
+assert.equal(store.story.endings[0].status, 'locked');
+assert.equal(store.story.branchHistory[0].branch, '夫と先に仲良くなる');
+assert.match(lc.storyJudgeText(store), /第2章 三人の食卓/);
+const writerParsed = lc.parseWriterOutput(JSON.stringify({ world: '', memories: {}, story: { chapter: { advance: false, status: 'stay' } } }));
+assert.equal(writerParsed.story.chapter.status, 'stay');
 
 // State deltas are capped; a stranger cannot jump in one scene.
 const ch = { profile: '', memories: [], longTerm: '', present: true, state: lc.defaultCharacterState(), agenda: {}, boundaries: [], milestones: [] };

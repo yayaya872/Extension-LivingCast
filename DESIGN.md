@@ -30,3 +30,17 @@ The fork-era sheet, location float, and consultation window were removed. Living
 ## v0.2.1 setup parked
 
 The initial setup phase is disabled in UI, banner, and prompt injection while conventional character creation, memory, relationship state, and living-world threads are tested. Legacy setup state is normalized back to conventional play and hidden setup messages are restored.
+
+
+## v0.3.0 章立て・分岐・結末
+
+設定フェーズで構想を受け取り、世界・キャラ・場所に加えて5〜8章の章立て、
+各章の分岐条件、3〜5本の結末候補を登録する。章立ては台本ではなく羅針盤。
+
+- 本編へ注入するのは現在章の目的・葛藤・転換点・分岐条件・保留条件・
+  ルートフラグだけ。未来章と結末は最終章まで出さない。
+- 場面終了時のサブモデルが、選択・関係状態・境界・約束・秘密・証拠・
+  期限・進行中の糸から分岐条件とフラグを判定する。
+- 章の目的または転換点が実際に解決した時だけ次章へ進む。
+- 想定外の行動は分岐として記録し、残りの章立てを組み替える。
+- 物語タブで現在章、分岐条件、フラグ、章立て、結末候補、分岐履歴を管理する。
