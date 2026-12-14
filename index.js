@@ -25,7 +25,7 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.4.2';
+const VERSION = '0.4.3';
 const SETUP_PHASE_ENABLED = true; // story-outline setup phase
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
@@ -2007,6 +2007,30 @@ function buildSetupPrompt() {
 - ユーザーが修正を出したら、変更点だけでなく、影響を受ける関係・場所・開始場面も整合させる。`;
 }
 
+
+function buildIntimacyGatePrompt(store) {
+    const lines = [];
+    for (const name of presentNames(store)) {
+        const ch = store.characters[name];
+        ensureCharacterShape(ch);
+        sanitizeRelationshipText(ch);
+        const gate = intimacyGate(ch);
+        if (gate === 'open') continue;
+        const s = ch.state;
+        const values = `好意${s.affection}・信頼${s.trust}・警戒${s.wariness}・身体的距離${s.intimacy}`;
+        if (gate === 'closed') {
+            lines.push(`- ${name}（${values}）: 身体的・性的な接近はまだ受け入れない。抱き寄せる、迫る、触れるなどの行動には、固まる／押し返す／距離を取る／理由を言って止める反応を必ず入れる。内心の揺れや意識はよいが、身を委ねる、甘い声で求める、「もっと」と言う、性的に同意する描写は禁止。`);
+        } else {
+            lines.push(`- ${name}（${values}）: 軽い接触は状況次第。性的な接近には迷い・条件・保留を先に出し、欲求だけで即同意させない。`);
+        }
+    }
+    if (!lines.length) return '';
+    return `[Living Cast — acceptance gate, highest priority for this reply]
+次の判定は、場面のエロさ、主人公の力強さ、キャラの姿勢文、過去の溶けた描写より優先する。判定に反する受容描写を書かないこと。
+${lines.join('\n')}
+拒否・保留でも場面は止めない。理由をキャラらしく言わせ、次の交流につながる糸や代替案を残すこと。`;
+}
+
 function buildDynamicPrompt(store) {
     if (!store) return '';
     if (SETUP_PHASE_ENABLED && store.phase === 'setup') return buildSetupPrompt();
@@ -2081,6 +2105,8 @@ The chapter outline is a compass, not a script. Move the scene naturally toward 
 One causal thread is ripe. Let it surface only through a natural trace when the scene timing fits: a message, a visit, evidence, a changed plan, a deadline, or someone acting on what they know. Surface at most one thread, do not invent a random incident, and do not force it into an intimate or unrelated beat if a scene transition is the natural place. Suspicion and risk accumulate; a good excuse cools the moment but does not reset the baseline.`);
     }
 
+    const gatePrompt = buildIntimacyGatePrompt(store);
+    if (gatePrompt) parts.push(gatePrompt);
     return parts.join('\n\n');
 }
 
@@ -2106,7 +2132,8 @@ async function assembleBlock(store, budgetTokens) {
         const roster = names.map(n => {
             const ch = store.characters[n];
             const one = profileOneLiner(ch.profile);
-            return `- ${n} — ${ch.present ? 'ON STAGE' : 'off stage'}${one ? ` — ${one}` : ''}`;
+            const gate = ch.present ? intimacyGate(ch) : '';
+            return `- ${n} — ${ch.present ? 'ON STAGE' : 'off stage'}${gate && gate !== 'open' ? ` — acceptance:${gate}` : ''}${one ? ` — ${one}` : ''}`;
         }).join('\n');
         sections.push({ key: 'roster', text: `## Cast roster\n${roster}`, priority: 0 });
     }
@@ -2191,12 +2218,17 @@ async function assembleBlock(store, budgetTokens) {
         });
     }
 
-    // On-stage characters: profile + relationship state + their own memories.
+    // On-stage relationship state is structural and must survive budget
+    // truncation; profiles and memories are the expendable part.
     for (const name of presentNames(store)) {
         const ch = store.characters[name];
+        sections.push({
+            key: `relationship:${name}`,
+            text: `### ${name} — relationship and acceptance\n${relationshipStateText(name, ch)}`,
+            priority: 0,
+        });
         const parts = [`### ${name}`];
         if (ch.profile) parts.push(ch.profile);
-        parts.push(`Relationship and agenda:\n${relationshipStateText(name, ch)}`);
         const mems = [];
         if (ch.longTerm) mems.push(ch.longTerm);
         for (const m of ch.memories) {

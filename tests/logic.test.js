@@ -137,7 +137,26 @@ const lover = { profile: '', memories: [], longTerm: '', present: true,
 assert.equal(lc.intimacyGate(lover), 'open');
 assert.match(lc.relationshipStateText('恋人', lover), /寄り添ってほしい/);
 
-console.log('Living Cast logic tests passed');
+
+// Gate is named, numeric, and last in the dynamic rules.
+const gateStore = lc.emptyStore();
+gateStore.phase = 'active';
+gateStore.worldSetting = '現代日本';
+gateStore.characters['佐山恵美'] = emi;
+gateStore.locations['自宅'] = { detail: 'マンション' };
+gateStore.currentLocation = '自宅';
+const gatePrompt = lc.buildDynamicPrompt(gateStore);
+assert.match(gatePrompt, /佐山恵美（好意12・信頼17・警戒47・身体的距離0）/);
+assert.ok(gatePrompt.trimEnd().endsWith('次の交流につながる糸や代替案を残すこと。'));
+
+(async () => {
+    // Even with a tiny memory budget, relationship/gate survives.
+    emi.profile = '長いプロフィール'.repeat(500);
+    const assembled = await lc.assembleBlock(gateStore, 100);
+    assert.match(assembled, /acceptance:closed/);
+    assert.match(assembled, /身体的・性的な接近はまだ受け入れない/);
+    console.log('Living Cast logic tests passed');
+})().catch((e) => { console.error(e); process.exit(1); });
 
 assert.equal(lc.inferInitialState('主人公の妻', lc.defaultCharacterState()).stage, '夫婦');
 assert.equal(lc.inferInitialState('隣に住む人妻の隣人', lc.defaultCharacterState()).stage, '隣人');
