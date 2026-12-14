@@ -25,7 +25,7 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 const SETUP_PHASE_ENABLED = true; // story-outline setup phase
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
@@ -2661,7 +2661,7 @@ function buildLauncher() {
     el.id = 'lc-launcher';
     el.innerHTML = `
         <button class="lc-launcher-btn" type="button" title="Living Cast を開く" aria-label="Living Cast を開く">
-            <span class="lc-launcher-face">🎭</span>
+            <span class="lc-launcher-face">📖</span>
             <span class="lc-launcher-spinner" hidden></span>
             <span class="lc-launcher-badge" hidden>0</span>
         </button>`;
@@ -3454,7 +3454,7 @@ function renderApp(force = false) {
     el.innerHTML = `
         <header class="lc-header">
             <div>
-                <h1>Living Cast</h1>
+                <span class="lc-eyebrow">物語日誌</span><h1>Living Cast</h1>
                 <p class="lc-status">${escapeHtml(statusText())}</p>
             </div>
             <span class="lc-pill ${store.phase === 'setup' ? 'lc-pill-violet' : store.phase === 'active' ? 'lc-pill-mint' : 'lc-pill-amber'}">${phaseLabel(store.phase)}</span>
