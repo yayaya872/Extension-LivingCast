@@ -25,7 +25,7 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const SETUP_PHASE_ENABLED = true; // story-outline setup phase
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
@@ -120,7 +120,7 @@ Rules:
 - "world": objective, shared facts only — what happened, where, when; decisions and promises anyone present could know; changes to places, items or ongoing situations; unresolved threads. Short markdown lines, no dialogue quotes. If nothing world-level changed, use "".
 - "memories": one entry per participant listed above, keyed by their name copied character-for-character from the participants list — do not add readings, spaces, honorifics or surnames that are not in the listed name. Write what THAT character personally experienced: what they saw, heard, were told, felt, decided, misunderstood, or are now suspicious / hopeful / afraid about. Subjective, first-person viewpoint ("I ...") in brief markdown lines. A character can only remember things they were present for — never give them knowledge from outside this scene. If a participant was present but nothing notable happened to them, use "".
 - Keep every entry tight: only what would change how that character acts later. No atmosphere, no prose retelling.
-- "states": relationship DELTAS for participants only, based on evidence in this scene. Each numeric delta is normally between -10 and +8. Familiarity rises with shared time; trust and affection require earned events, not compliments alone; desire can rise while wariness also rises. A first meeting must not jump to lover-level intimacy. Respectful restraint after a refusal can raise trust; pushing after a refusal raises wariness and lowers trust. "stage" is the current relationship stage in Japanese, "stance" is how they now regard the player, "boundary" is the physical / emotional distance they currently accept, and "evidence" is the concrete reason for the change. Omit a participant from "states" when nothing changed.
+- "states": relationship DELTAS for participants only, based on evidence in this scene. Each numeric delta is normally between -10 and +8. Familiarity rises with shared time; trust and affection require earned events, not compliments alone; desire can rise while wariness also rises. A first meeting must not jump to lover-level intimacy. Respectful restraint after a refusal can raise trust; pushing after a refusal raises wariness and lowers trust. "stage" is the current relationship stage in Japanese, "stance" is how they now regard the player and must not run ahead of the numeric axes (low trust/affection or high wariness cannot become seeking intimacy in one scene), "boundary" is the physical / emotional distance they currently accept, and "evidence" is the concrete reason for the change. Omit a participant from "states" when nothing changed.
 - "agendas": update only when the scene changed what a participant wants, protects, plans to do next, or is troubled by. Keep each field to one short Japanese line. The nextMove must be something the character can initiate themselves.
 - "threads": update or create only causal living-world threads: suspicion, promises, deadlines, third parties acting off-screen, rumors, risks. heatDelta is -20..+20. Do not invent random incidents. Mark a thread "resolved" only when this scene actually resolved it. Use [] when nothing changed.
 - "story": judge the current chapter from evidence in this scene, not from affection numbers alone. Update flags and branchConditions when choices, boundaries, promises, secrets, evidence, deadlines, relationship state, or threads changed them. Set chapter.advance=true only when the chapter goal or turning point has actually resolved and a branch was taken; ordinary progress stays in the chapter. If the player derailed the outline, use status "derailed" and provide reviseRemaining as replacement upcoming chapters (title, goal, conflict, turningPoint, branchConditions, nextCandidates, holdback). Update ending status only when its condition materially changed. Omit story or use empty arrays when there is no outline or nothing changed.`,
@@ -527,8 +527,58 @@ function relationshipBand(axis, value) {
     return bands[Math.min(4, Math.floor(v / 20))];
 }
 
+
+function establishedIntimacy(ch) {
+    ensureCharacterShape(ch);
+    const s = ch.state;
+    return /夫婦|恋人|婚約者/.test(s.stage || '')
+        && /成立している|受け入れている/.test(s.boundary || '')
+        && s.intimacy >= 45;
+}
+
+function intimacyGate(ch) {
+    ensureCharacterShape(ch);
+    const s = ch.state;
+    if (establishedIntimacy(ch)) return 'open';
+    if (s.intimacy < 20 || s.trust < 25 || s.affection < 15 || s.wariness >= 40) return 'closed';
+    if (s.intimacy < 45 || s.trust < 45 || s.wariness >= 30) return 'hesitant';
+    return 'open';
+}
+
+function intimacyGateText(ch) {
+    const gate = intimacyGate(ch);
+    if (gate === 'closed') {
+        return '現在の受容判定: 身体的・性的な接近はまだ受け入れない。強く抱き寄せられたり迫られたりしたら、固まる・押し返す・距離を取る・理由を言って止めるのが自然。内心が少し揺れたり相手を意識したりするのはよいが、身を委ねる、もっと強く求める、性的に同意する反応にはならない。拒否や保留の理由と、次の交流へつながる糸は残す。';
+    }
+    if (gate === 'hesitant') {
+        return '現在の受容判定: 軽い接触は状況次第だが、性的な接近にはまだ迷い・条件・保留が先に立つ。欲求があっても、信頼・家庭・立場・発覚リスクへの計算が反応を止めたり遅らせたりする。';
+    }
+    return '現在の受容判定: 身体的親密さは関係として成立し始めている。ただし、その場の事情や体調で「今はだめ」と言うことはある。成立した距離を毎回ゼロから交渉し直さない。';
+}
+
+function stanceContradictsState(ch, stance) {
+    if (!stance) return false;
+    if (intimacyGate(ch) !== 'closed') return false;
+    return /親密さを求め|寄り添ってほしい|身を委ね|求めている|安心し、|安心して|甘えたい|抱かれたい|受け入れたい/.test(stance);
+}
+
+function sanitizeRelationshipText(ch) {
+    ensureCharacterShape(ch);
+    let changed = false;
+    if (stanceContradictsState(ch, ch.state.stance)) {
+        ch.state.stance = 'まだ距離を測っている。安心しきってはおらず、私的な接近には慎重';
+        changed = true;
+    }
+    if (intimacyGate(ch) === 'closed' && /親密|恋人|愛人|身体を許/.test(ch.state.stage || '') && !establishedIntimacy(ch)) {
+        ch.state.stage = ch.state.familiarity >= 20 ? '顔見知り' : '初対面';
+        changed = true;
+    }
+    return changed;
+}
+
 function relationshipStateText(name, ch) {
     ensureCharacterShape(ch);
+    sanitizeRelationshipText(ch);
     const s = ch.state;
     const lines = [
         `関係段階: ${s.stage || '未設定'}`,
@@ -537,6 +587,7 @@ function relationshipStateText(name, ch) {
     ];
     if (s.stance) lines.push(`主人公への姿勢: ${s.stance}`);
     if (s.boundary) lines.push(`現在の境界線: ${s.boundary}`);
+    lines.push(intimacyGateText(ch));
     if (ch.boundaries.length) lines.push(`確定した境界線: ${ch.boundaries.join('；')}`);
     if (ch.milestones.length) lines.push(`関係の節目: ${ch.milestones.join('；')}`);
     const a = ch.agenda;
@@ -565,6 +616,7 @@ function applyStateDelta(ch, delta) {
             changed = true;
         }
     }
+    if (sanitizeRelationshipText(ch)) changed = true;
     if (changed) ch.updated = Date.now();
     return changed;
 }
@@ -678,7 +730,7 @@ function getStore() {
         if (!Number.isInteger(store[k])) store[k] = -1;
     }
     if (store.appliedUpTo > store.writtenUpTo) store.appliedUpTo = store.writtenUpTo;
-    for (const ch of Object.values(store.characters)) ensureCharacterShape(ch);
+    for (const ch of Object.values(store.characters)) { ensureCharacterShape(ch); sanitizeRelationshipText(ch); }
     mergeDuplicateCharacters(store);
     return store;
 }
@@ -2012,6 +2064,7 @@ For "here", copy the place name exactly from the Locations list. Only when the s
 - A character knows only what they personally witnessed, were told, or what is in their own memory. What they do not know matters as much as what they know.
 - The relationship state in <living_cast> is accumulated history, not a mood reset. Let familiarity, trust, affection, desire, wariness, and accepted physical distance shape the reaction together with personality and situation: place, witnesses, work or family position, risk of discovery, fatigue, and how {{user}} behaved.
 - Desire does not erase a boundary. A character may be attracted and still refuse, hesitate, set a condition, deflect with humor, propose another way to close the distance, or stop for self-preservation, guilt, or calculation. Refusal must still move the scene: give the reason in character and leave a next thread or alternative. Do not make refusal a dead end, and do not punish forward progress by resetting the relationship.
+- The per-character acceptance judgment in <living_cast> overrides erotic tone, physical strength, and any stance sentence. When it says physical/sexual approach is not yet accepted, the character must freeze, push back, create distance, refuse, or set a clear condition; inner wavering or awareness is allowed, but melting, asking for more, or sexual consent is not. A forceful embrace does not create desire or consent. If {{user}}'s narration presumes the character melts, correct it through the character's actual reaction.
 - A stranger or lightly acquainted character does not suddenly accept intimate escalation merely because the scene is erotic in tone, unless the established premise says that relationship already exists. Conversely, once intimacy or a boundary is established, do not renegotiate it from zero every time; only present circumstances can make them say "not now".
 - If {{user}} pushes after a clear refusal, wariness and consequences rise. If {{user}} respects it, trust can grow. Acceptance should come from the character's own desire, trust, or decision, not passive compliance.
 - Characters have their own wants, protected things, problems, and next moves. When the scene allows, let them initiate, invite, probe, refuse, leave, contact someone, or solve part of a problem themselves instead of only reacting or handing the problem back. Do not force an agenda beat into every reply.
@@ -2608,6 +2661,7 @@ function applySetupDraft() {
         ch.profile = item.profile || ch.profile;
         ch.present = !!item.present;
         ch.state = item.state;
+        sanitizeRelationshipText(ch);
         ch.agenda = item.agenda;
         ch.boundaries = item.boundaries || [];
         ch.milestones = item.milestones || [];
@@ -4134,7 +4188,7 @@ if (typeof module !== 'undefined' && module.exports) {
         getStore, getSettings, markAppliedMessages, maybeWriteScene, processNewBlocks, writeMemoriesForRange, SETUP_PHASE_ENABLED, emptyStory, sanitizeStory, currentChapter, applyStoryUpdate, storyJudgeText, parseSetupDraft,
         buildDynamicPrompt, buildSetupPrompt, parseSetupDraft, sanitizeSetupDraft, applySetupDraft, extractSetupDraft, startSetup, skipSetup, hasOpenChat, peekStore, isFreshSetupCandidate, renderSetupBanner,
         applyStateDelta, applyAgendaUpdate, applyThreadUpdates, canonicalCharacterName, resolveCharacter, mergeDuplicateCharacters,
-        relationshipBand, relationshipStateText, ensureCharacterShape, defaultCharacterState, inferInitialState,
+        relationshipBand, relationshipStateText, intimacyGate, intimacyGateText, sanitizeRelationshipText, ensureCharacterShape, defaultCharacterState, inferInitialState,
         getLastInjected: () => lastInjected,
     };
 }

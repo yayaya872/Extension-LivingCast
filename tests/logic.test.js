@@ -108,6 +108,35 @@ assert.equal(Object.keys(ambiguous.characters).length, 2);
 const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'style.css'), 'utf8');
 assert.match(css, /#lc-launcher \[hidden\] \{ display: none !important; \}/);
 
+
+// Screenshot case: affection 4 / trust 9 / wariness 47 must not melt.
+const emi = { profile: '既婚の隣人', memories: [], longTerm: '', present: true,
+    state: { familiarity: 20, trust: 9, affection: 4, desire: 5, wariness: 47, intimacy: 0,
+        stage: '隣人・私的な交流から親密さを求め始める段階',
+        stance: '柴田に安心し、彼に寄り添ってほしいと求めている',
+        boundary: '既婚で家庭があり、急な身体的接近には強く警戒する', evidence: '' },
+    agenda: {}, boundaries: [], milestones: [] };
+assert.equal(lc.intimacyGate(emi), 'closed');
+const emiText = lc.relationshipStateText('佐山恵美', emi);
+assert.match(emiText, /身体的・性的な接近はまだ受け入れない/);
+assert.match(emiText, /身を委ねる、もっと強く求める、性的に同意する反応にはならない/);
+assert.doesNotMatch(emiText, /寄り添ってほしいと求めている/);
+assert.equal(emi.state.stance, 'まだ距離を測っている。安心しきってはおらず、私的な接近には慎重');
+
+// Writer cannot jump stance ahead of the axes in one scene.
+lc.applyStateDelta(emi, { stance: '親密さを求めている', affection: 8, trust: 8 });
+assert.equal(emi.state.stance, 'まだ距離を測っている。安心しきってはおらず、私的な接近には慎重');
+assert.equal(lc.intimacyGate(emi), 'closed');
+
+// Established lover premise remains open.
+const lover = { profile: '', memories: [], longTerm: '', present: true,
+    state: { familiarity: 70, trust: 65, affection: 78, desire: 55, wariness: 20, intimacy: 65,
+        stage: '恋人', stance: '寄り添ってほしいと求めている',
+        boundary: '恋人として身体的親密さは成立している。ただし状況や体調で断ることはある', evidence: '' },
+    agenda: {}, boundaries: [], milestones: [] };
+assert.equal(lc.intimacyGate(lover), 'open');
+assert.match(lc.relationshipStateText('恋人', lover), /寄り添ってほしい/);
+
 console.log('Living Cast logic tests passed');
 
 assert.equal(lc.inferInitialState('主人公の妻', lc.defaultCharacterState()).stage, '夫婦');
