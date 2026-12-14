@@ -6,11 +6,12 @@ let blocks = lc.parseBlocks('<!-- livingcast: login 真希 --><!-- castmemory: h
 assert.deepEqual(blocks.map(b => b.kind), ['login', 'here', 'boundary']);
 assert.equal(lc.stripBlocks('前<!-- livingcast: milestone 真希 | 初めて手を繋いだ -->後'), '前後');
 
-// Setup prompt replaces story rules; active prompt is conditional.
+// Setup phase is parked: even a legacy setup phase gets story rules.
 let store = lc.emptyStore();
+assert.equal(lc.SETUP_PHASE_ENABLED, false);
 store.phase = 'setup';
-assert.match(lc.buildDynamicPrompt(store), /設定フェーズ|シナリオ設計役/);
-assert.doesNotMatch(lc.buildDynamicPrompt(store), /stage declarations/);
+assert.match(lc.buildDynamicPrompt(store), /stage declarations/);
+assert.doesNotMatch(lc.buildDynamicPrompt(store), /シナリオ設計役/);
 store.phase = 'active';
 let prompt = lc.buildDynamicPrompt(store);
 assert.match(prompt, /World registration/);

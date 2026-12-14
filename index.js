@@ -1,5 +1,5 @@
 /**
- * Living Cast — setup, relationship state, living-world threads and
+ * Living Cast — relationship state, living-world threads and
  * per-character memory for dynamic SillyTavern roleplay.
  *
  * Architecture (forked from Cast Memory v2.7.0):
@@ -25,7 +25,8 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
+const SETUP_PHASE_ENABLED = false; // parked for now: conventional character creation is the test path
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
 function warn(...args) { console.warn(LOG_PREFIX, ...args); }
@@ -172,7 +173,7 @@ function saveSettings() {
 function emptyStore() {
     return {
         version: 2,
-        phase: 'undecided', // 'undecided' | 'setup' | 'active' | 'skipped'
+        phase: 'skipped', // setup phase is parked; conventional play starts immediately
         setupStartedAt: 0,
         setupRange: null, // {start, end} chat indexes covered by setup
         setupHiddenRange: null,
@@ -411,6 +412,18 @@ function getStore() {
     if (!store.setupHiddenRange || typeof store.setupHiddenRange !== 'object') store.setupHiddenRange = null;
     if (!store.setupDraft || typeof store.setupDraft !== 'object') store.setupDraft = null;
     if (typeof store.openingScene !== 'string') store.openingScene = '';
+    if (!SETUP_PHASE_ENABLED && (store.phase === 'setup' || store.phase === 'undecided')) {
+        store.phase = 'skipped';
+        store.setupDraft = null;
+        if (store.setupHiddenRange) {
+            const IGNORE = ignoreSymbol();
+            const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
+            for (let i = store.setupHiddenRange.start; i <= store.setupHiddenRange.end && i < chat.length; i++) {
+                if (chat[i]?.extra) delete chat[i].extra[IGNORE];
+            }
+            store.setupHiddenRange = null;
+        }
+    }
     if (!Array.isArray(store.threads)) store.threads = [];
     store.threads = store.threads.map(sanitizeThread).filter(Boolean);
     for (const loc of Object.values(store.locations)) {
@@ -1257,7 +1270,7 @@ async function rewindLastWrite() {
 async function maybeWriteScene(manual = false) {
     const s = getSettings();
     const store = getStore();
-    if (!store || isWorking || store.phase === 'setup') return false;
+    if (!store || isWorking || (SETUP_PHASE_ENABLED && store.phase === 'setup')) return false;
     const end = lastAssistantIndex();
     if (end <= store.writtenUpTo) return false;
     const start = store.writtenUpTo + 1;
@@ -1509,7 +1522,7 @@ async function maybeFold() {
  */
 function processNewBlocks() {
     const store = getStore();
-    if (!store || store.phase === 'setup') return false;
+    if (!store || (SETUP_PHASE_ENABLED && store.phase === 'setup')) return false;
     const { chat } = SillyTavern.getContext();
     if (!chat) return false;
     let changed = false;
@@ -1569,7 +1582,7 @@ function buildSetupPrompt() {
 
 function buildDynamicPrompt(store) {
     if (!store) return '';
-    if (store.phase === 'setup') return buildSetupPrompt();
+    if (SETUP_PHASE_ENABLED && store.phase === 'setup') return buildSetupPrompt();
 
     const names = characterNames(store);
     const present = presentNames(store);
@@ -1783,7 +1796,7 @@ let lastRegisteredBlock = null; // last text pushed via setExtensionPrompt
 async function buildInjection(store, budgetTokens) {
     const s = getSettings();
     const rules = s.dynamicPrompts ? buildDynamicPrompt(store) : '';
-    const data = store.phase === 'setup' ? '' : await assembleBlock(store, budgetTokens);
+    const data = (SETUP_PHASE_ENABLED && store.phase === 'setup') ? '' : await assembleBlock(store, budgetTokens);
     const combined = [data, rules].filter(Boolean).join('\n\n');
     return { data, rules, combined };
 }
@@ -1828,7 +1841,7 @@ globalThis.livingCastInterceptor = async function (chatArray, _contextSize, _abo
         // One-shot GM instruction armed by setup or another feature: rides
         // on this generation only, appended at the very end of the
         // prompt, and never becomes a chat message.
-        if (store.pendingInstruction && store.phase !== 'setup') {
+        if (store.pendingInstruction && !(SETUP_PHASE_ENABLED && store.phase === 'setup')) {
             const text = store.pendingInstruction;
             store.pendingInstruction = '';
             saveStore();
@@ -1974,6 +1987,7 @@ function isFreshSetupCandidate(store) {
 }
 
 function startSetup() {
+    if (!SETUP_PHASE_ENABLED) return false;
     const store = getStore();
     if (!store) return false;
     if (storeHasStoryData(store)) {
@@ -2102,6 +2116,7 @@ async function callSetupExtractor(systemPrompt, userPrompt) {
 }
 
 async function extractSetupDraft() {
+    if (!SETUP_PHASE_ENABLED) return false;
     const store = getStore();
     if (!store || store.phase !== 'setup' || setupBusy) return false;
     const transcript = setupTranscript(store);
@@ -2152,6 +2167,7 @@ Rules:
 }
 
 function applySetupDraft() {
+    if (!SETUP_PHASE_ENABLED) return false;
     const store = getStore();
     const draft = store?.setupDraft;
     if (!store || !draft) return false;
@@ -2210,6 +2226,10 @@ function applySetupDraft() {
 }
 
 function renderSetupBanner() {
+    if (!SETUP_PHASE_ENABLED) {
+        if (typeof document !== 'undefined') document.getElementById('lc-setup-banner')?.remove();
+        return;
+    }
     if (typeof document === 'undefined') return;
     const s = getSettings();
     const store = getStore();
@@ -2265,14 +2285,13 @@ function renderSetupBanner() {
 let lcAppEl = null;
 let lcPopupOpen = false;
 let lcPopupInstance = null;
-let lcTab = 'setup'; // 'setup' | 'cast' | 'memory' | 'world' | 'settings'
+let lcTab = 'cast'; // 'cast' | 'memory' | 'world' | 'settings' (setup parked)
 let lcSelectedChar = null;
 let lcSelectedLoc = null;
 let lcMemoryFilter = 'world';
 let lcInjectionView = null;
 
 const LC_TABS = [
-    ['setup', '初期設定'],
     ['cast', 'キャラ'],
     ['memory', '記憶'],
     ['world', '世界'],
@@ -2280,7 +2299,7 @@ const LC_TABS = [
 ];
 
 function phaseLabel(phase) {
-    return { undecided: '未選択', setup: '設定フェーズ', active: '本編', skipped: '通常開始' }[phase] || phase || '未選択';
+    return { undecided: '本編', setup: '本編', active: '本編', skipped: '本編' }[phase] || '本編';
 }
 
 function statusText() {
@@ -2383,7 +2402,7 @@ function updateLauncher() {
     if (!el) return;
     const badge = el.querySelector('.lc-launcher-badge');
     if (badge) {
-        if (store?.phase === 'setup') {
+        if (SETUP_PHASE_ENABLED && store?.phase === 'setup') {
             badge.textContent = '!';
             badge.hidden = false;
         } else {
@@ -2427,7 +2446,7 @@ function buildAppContent() {
 }
 
 function openLivingCast(tab) {
-    if (tab === 'ops') tab = 'setup';
+    if (tab === 'ops' || tab === 'setup') tab = 'cast';
     if (tab && LC_TABS.some(([key]) => key === tab)) lcTab = tab;
     const el = buildAppContent();
     renderApp(true);
@@ -2823,7 +2842,6 @@ function settingsViewHtml() {
     <section class="lc-card">
         <h3>基本</h3>
         ${settingToggle('enabled', 'Living Castを有効にする')}
-        ${settingSelect('setupPromptMode', '新規チャットの設定フェーズ', [['ask', '毎回聞く'], ['always', 'バナーを出す'], ['never', '聞かない']])}
         ${settingToggle('dynamicPrompts', '宣言ルールを動的に注入', 'ONならプリセットへ宣言ルールを貼る必要はありません')}
         ${settingSelect('injectionMethod', '記憶の注入方法', [['interceptor', '生成直前に差し込む'], ['extension', '拡張プロンプトとして登録']])}
         ${settingToggle('ghostVisuals', '記憶済みメッセージを薄く表示')}
@@ -2876,7 +2894,6 @@ function renderApp(force = false) {
         return;
     }
     const views = {
-        setup: setupViewHtml,
         cast: castViewHtml,
         memory: memoryViewHtml,
         world: worldViewHtml,
@@ -2893,7 +2910,7 @@ function renderApp(force = false) {
         <nav class="lc-tabs" aria-label="Living Cast">
             ${LC_TABS.map(([key, label]) => `<button type="button" class="${lcTab === key ? 'is-active' : ''}" data-act="tab" data-tab="${key}">${label}</button>`).join('')}
         </nav>
-        <main class="lc-scroll">${(views[lcTab] || setupViewHtml)(store)}</main>`;
+        <main class="lc-scroll">${(views[lcTab] || castViewHtml)(store)}</main>`;
     populateProfileSelect();
 }
 
@@ -3177,7 +3194,7 @@ async function onAppClick(e) {
             lcSelectedChar = null;
             lcSelectedLoc = null;
             lcMemoryFilter = 'world';
-            lcTab = 'setup';
+            lcTab = 'cast';
             renderApp(true);
             break;
     }
@@ -3213,7 +3230,7 @@ function onAppChange(e) {
     if (!store) return;
     if (target.matches('[data-setting]')) {
         updateSettingFromInput(target, true);
-        if (['connectionSource', 'setupPromptMode', 'dynamicPrompts', 'injectionMethod', 'enabled'].includes(target.dataset.setting)) {
+        if (['connectionSource', 'dynamicPrompts', 'injectionMethod', 'enabled'].includes(target.dataset.setting)) {
             renderApp(true);
             renderSetupBanner();
             updateLauncher();
@@ -3336,7 +3353,7 @@ if (typeof module !== 'undefined' && module.exports) {
         countTextsTotal, ghostTarget, ghostAllNow, refreshExtensionPrompt,
         getTokenCountSource: () => tokenCountSource,
         resetTokenCounterState: () => { tokenFailUntil = 0; tokenCountSource = 'server'; },
-        getStore, getSettings, markAppliedMessages, maybeWriteScene,
+        getStore, getSettings, markAppliedMessages, maybeWriteScene, processNewBlocks, writeMemoriesForRange, SETUP_PHASE_ENABLED,
         buildDynamicPrompt, buildSetupPrompt, parseSetupDraft, sanitizeSetupDraft, applySetupDraft, extractSetupDraft, startSetup, skipSetup,
         applyStateDelta, applyAgendaUpdate, applyThreadUpdates,
         relationshipBand, relationshipStateText, ensureCharacterShape, defaultCharacterState, inferInitialState,

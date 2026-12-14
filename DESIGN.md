@@ -25,3 +25,8 @@ Cast Memory v2.7.0 をフォークした新拡張。Cast Memory 本体は凍結�
 ## v0.2.0 UI
 
 The fork-era sheet, location float, and consultation window were removed. Living Cast now has one launcher and a dedicated five-tab app for setup, characters/parameters, memory, living world, and settings.
+
+
+## v0.2.1 setup parked
+
+The initial setup phase is disabled in UI, banner, and prompt injection while conventional character creation, memory, relationship state, and living-world threads are tested. Legacy setup state is normalized back to conventional play and hidden setup messages are restored.
