@@ -25,7 +25,7 @@
 
 const MODULE = 'living_cast';
 const LOG_PREFIX = '[LivingCast]';
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const SETUP_PHASE_ENABLED = false; // parked for now: conventional character creation is the test path
 
 function log(...args) { console.log(LOG_PREFIX, ...args); }
@@ -2858,7 +2858,7 @@ function settingsViewHtml() {
     <section class="lc-card">
         <h3>記憶を書くモデル</h3>
         ${settingSelect('connectionSource', '接続方法', [['default', 'メインAPI'], ['profile', '接続プロファイル'], ['openai', 'OpenAI互換'], ['ollama', 'Ollama']])}
-        ${s.connectionSource === 'profile' ? '<label class="lc-field"><span>プロファイル</span><select class="lc-input" id="lc-profile-select" data-setting="profileId"></select></label>' : ''}
+        ${s.connectionSource === 'profile' ? '<label class="lc-field"><span>プロファイル</span><select class="lc-input" id="lc-profile-select" data-setting="profileId"><option value="">接続プロファイルを選択</option></select></label>' : ''}
         ${s.connectionSource === 'openai' ? `
             <label class="lc-field"><span>ベースURL</span><input class="lc-input" type="text" value="${escapeHtml(s.openaiUrl || '')}" data-setting="openaiUrl"></label>
             <label class="lc-field"><span>APIキー</span><input class="lc-input" type="password" value="${escapeHtml(s.openaiKey || '')}" data-setting="openaiKey" autocomplete="off"></label>
@@ -2917,12 +2917,35 @@ function renderApp(force = false) {
 function populateProfileSelect() {
     const select = lcAppEl?.querySelector('#lc-profile-select');
     if (!select) return;
+    const s = getSettings();
     try {
-        const cm = SillyTavern.getContext().extensionSettings.connectionManager;
-        if (cm && typeof cm.handleDropdown === 'function') {
-            cm.handleDropdown(select, '接続プロファイルを選択', { initialValue: getSettings().profileId || '' });
+        const ctx = SillyTavern.getContext();
+        const svc = ctx.ConnectionManagerRequestService;
+        if (svc && typeof svc.handleDropdown === 'function') {
+            svc.handleDropdown('#lc-profile-select', s.profileId || '', (profile) => {
+                s.profileId = profile ? profile.id : '';
+                saveSettings();
+            });
+            if (s.profileId) select.value = s.profileId;
+            return;
         }
-    } catch (e) { /* profile list is best-effort */ }
+        // Fallback for ST versions without the request service helper:
+        // populate directly from Connection Manager's saved profiles.
+        const profiles = ctx.extensionSettings?.connectionManager?.profiles;
+        select.innerHTML = '<option value="">接続プロファイルを選択</option>';
+        if (Array.isArray(profiles)) {
+            for (const profile of profiles) {
+                if (!profile?.id) continue;
+                const option = document.createElement('option');
+                option.value = profile.id;
+                option.textContent = profile.name || profile.id;
+                select.appendChild(option);
+            }
+        }
+        select.value = s.profileId || '';
+    } catch (e) {
+        noteError('populateProfileSelect', e);
+    }
 }
 
 async function onAppClick(e) {
