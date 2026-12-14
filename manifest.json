@@ -1,0 +1,13 @@
+{
+    "author": "yayaya872",
+    "auto_update": true,
+    "css": "style.css",
+    "display_name": "Living Cast",
+    "generate_interceptor": "livingCastInterceptor",
+    "homePage": "https://github.com/yayaya872/Extension-LivingCast",
+    "js": "index.js",
+    "loading_order": 60,
+    "optional": [],
+    "requires": [],
+    "version": "0.1.0"
+}
